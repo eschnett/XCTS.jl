@@ -1,0 +1,8 @@
+Manifest.toml
+/docs/build/
+/docs/Manifest.toml
+*.vtu
+*.vtk
+*.csv
+/viz/
+.DS_Store

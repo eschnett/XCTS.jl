@@ -1,0 +1,233 @@
+# Superposed Kerr-Schild (SKS) free data and the XCTS conformal fields, ported from
+# the validated SolveConstraints implementation (SpacetimeMetrics-only; no Gridap).
+#
+# `SuperposedKerrSchild <: SpacetimeMetrics.AbstractMetric`: defining only `metric`
+# inherits `dmetric`, `adm_decompose`, `ExtrinsicCurvature`, `SpatialRicciScalar`,
+# and the horizon/spin diagnostics. The 4-metric superposes each hole's deviation
+# from flat space with a Gaussian attenuation:
+#     g(x) = η + Σₐ wₐ(x)·(gₐ(x) − η),   wₐ(x) = exp(−|x⃗ − cₐ|²/ℓₐ²)
+# `width = Inf` ⇒ wₐ ≡ 1, so a single hole reproduces bare Kerr-Schild exactly.
+#
+# All field callables take the physical 3-position `xs::AbstractVector` (lifted to
+# the t=0 slice via `_slice_point`). These are PURE and allocation-light, so they
+# are safe to call inside HexCGSEM's threaded assembly chunks.
+
+using SpacetimeMetrics
+using StaticArrays: SVector, SMatrix, SArray
+using LinearAlgebra: det, tr, inv, dot
+using ForwardDiff: ForwardDiff
+
+"""
+    SuperposedKerrSchild(components, centers, widths)
+
+Low-level constructor. `components` is a vector of `SpacetimeMetrics.AbstractMetric`
+(each typically a boosted/translated `KerrSchild`), `centers` their spatial centres
+(3-vectors), `widths` their Gaussian attenuation widths (`Inf` disables attenuation).
+"""
+struct SuperposedKerrSchild{C <: Tuple} <: SpacetimeMetrics.AbstractMetric
+    components :: C      # Tuple of AbstractMetric — concrete element types ⇒ type-stable, allocation-free eval
+    centers    :: Vector{SVector{3, Float64}}
+    widths     :: Vector{Float64}
+end
+
+function SuperposedKerrSchild(components, centers, widths)
+    n = length(components)
+    (length(centers) == n && length(widths) == n) ||
+        throw(ArgumentError("components, centers, widths must have equal length"))
+    comps = Tuple(components)
+    return SuperposedKerrSchild{typeof(comps)}(comps, [SVector{3, Float64}(c) for c in centers],
+                                               collect(Float64, widths))
+end
+
+"""
+    SuperposedKerrSchild(holes)
+
+Convenience constructor. `holes` is a vector of `NamedTuple`s with fields
+`mass` (required), `spin` (Kerr parameter along +z, `|spin| < mass`, default 0),
+`velocity` (boost 3-vector, `|v| < 1`, default 0), `position` (spatial centre,
+default 0), and `width` (attenuation width, default `Inf`). Each hole becomes
+`translate(boost(KerrSchild(mass, spin), velocity), position)`.
+"""
+function SuperposedKerrSchild(holes::AbstractVector{<:NamedTuple})
+    comps = SpacetimeMetrics.AbstractMetric[]
+    centers = SVector{3, Float64}[]
+    widths = Float64[]
+    for h in holes
+        ks = KerrSchild(float(h.mass), float(get(h, :spin, 0.0)))
+        vel = SVector{3, Float64}(get(h, :velocity, (0.0, 0.0, 0.0)))
+        pos = SVector{3, Float64}(get(h, :position, (0.0, 0.0, 0.0)))
+        comp = ks
+        any(!iszero, vel) && (comp = boost(comp, vel))
+        any(!iszero, pos) && (comp = translate(comp, SVector(0.0, pos[1], pos[2], pos[3])))
+        push!(comps, comp)
+        push!(centers, pos)
+        push!(widths, float(get(h, :width, Inf)))
+    end
+    return SuperposedKerrSchild(comps, centers, widths)
+end
+
+# Superpose the 3+1 ADM variables (NOT the 4-metric): each hole contributes its
+# deviation from flat space — `α-1`, `β^i`, `γ_ij-δ_ij` — attenuated by `wₐ`, and a
+# valid 4-metric is reassembled from the result. This keeps the spatial metric
+# positive-definite (`γₐ-δ` is PSD for Kerr-Schild) and the lapse real
+# (`α² = α_superposed² ≥ 0`) by construction, unlike superposing `g_μν` directly
+# (where the `g_tt` term and the `g_ti` cross-terms can drive the reconstructed
+# `α² = -g_tt + βⁱβᵢ` negative — which breaks signature for close holes).
+# Type-stable recursion over the heterogeneous component tuple.
+@inline _superpose31(::Tuple{}, centers, widths, i, xs, x, γ, βup, α) = (γ, βup, α)
+@inline function _superpose31(comps::Tuple, centers, widths, i, xs, x, γ, βup, α)
+    h = first(comps)
+    r2 = sum(abs2, xs - centers[i])
+    w = exp(-r2 / widths[i]^2)                  # width = Inf ⇒ w = 1
+    αa, βa, γa = SpacetimeMetrics.adm_decompose(h, x)   # single-hole 3+1 (always valid for KS)
+    return _superpose31(Base.tail(comps), centers, widths, i + 1, xs, x,
+                        γ + w * (γa - one(γa)), βup + w * βa, α + w * (αa - one(α)))
+end
+
+function SpacetimeMetrics.metric(m::SuperposedKerrSchild, x::AbstractVector)
+    T = eltype(x)
+    xs = SVector(x[2], x[3], x[4])
+    γ, βup, α = _superpose31(m.components, m.centers, m.widths, 1, xs, x,
+                             one(SMatrix{3, 3, T}), zero(SVector{3, T}), one(T))
+    # Reassemble the 4-metric (signature −+++): g_ij = γ_ij, g_0i = β_i = γ_ij β^j,
+    # g_00 = −α² + β^i β_i. `adm_decompose` of this returns exactly (α, β, γ).
+    βl = γ * βup
+    g00 = -α^2 + dot(βup, βl)
+    return SMatrix{4, 4, T}(g00, βl[1], βl[2], βl[3],
+                            βl[1], γ[1, 1], γ[2, 1], γ[3, 1],
+                            βl[2], γ[1, 2], γ[2, 2], γ[3, 2],
+                            βl[3], γ[1, 3], γ[2, 3], γ[3, 3])
+end
+
+# ---- 3+1 fields on the t=0 slice (work for any AbstractMetric) ----
+
+@inline _slice_point(xs::AbstractVector) = SVector(zero(eltype(xs)), xs[1], xs[2], xs[3])
+
+"Spatial metric γ_ij on the t=0 slice."
+spatial_metric(m::SpacetimeMetrics.AbstractMetric, xs) =
+    SpacetimeMetrics.adm_decompose(m, _slice_point(xs))[3]
+
+"Extrinsic curvature K_ij on the t=0 slice."
+extrinsic_curvature(m::SpacetimeMetrics.AbstractMetric, xs) =
+    SpacetimeMetrics.ExtrinsicCurvature(m, _slice_point(xs))
+
+"Mean curvature K = γ^{ij} K_ij."
+function mean_curvature(m::SpacetimeMetrics.AbstractMetric, xs)
+    γ = spatial_metric(m, xs)
+    K = extrinsic_curvature(m, xs)
+    return tr(inv(γ) * K)
+end
+
+"Lapse α on the t=0 slice."
+lapse(m::SpacetimeMetrics.AbstractMetric, xs) = SpacetimeMetrics.adm_decompose(m, _slice_point(xs))[1]
+
+"Shift β^i (an `SVector{3}`) on the t=0 slice."
+function shift(m::SpacetimeMetrics.AbstractMetric, xs)
+    β = SpacetimeMetrics.adm_decompose(m, _slice_point(xs))[2]
+    return SVector{3}(β[1], β[2], β[3])
+end
+
+"""
+    adm_fields(m, xs) -> (; γ, ∂γ, K)
+
+The data needed to build an `ApparentHorizonFinder.ADMVars`: spatial metric `γ`,
+its spatial derivatives `∂γ[i,j,k] = ∂_k γ_ij`, and extrinsic curvature `K`, all
+on the t=0 slice as StaticArrays.
+"""
+function adm_fields(m::SpacetimeMetrics.AbstractMetric, xs)
+    p = _slice_point(xs)
+    g, ∂g = SpacetimeMetrics.dmetric(m, p)
+    K = SpacetimeMetrics.ExtrinsicCurvature(m, p)
+    γ = SMatrix{3, 3}(g[i, j] for i in 2:4, j in 2:4)
+    ∂γ = SArray{Tuple{3, 3, 3}}(∂g[i, j, k] for i in 2:4, j in 2:4, k in 2:4)
+    return (; γ = γ, ∂γ = ∂γ, K = K)
+end
+
+# ---- XCTS conformal free-data fields (functions of the physical 3-position xs) ----
+
+# A 4-metric diag(−1, γ̃) carrying the determinant-normalised conformal 3-metric of
+# `inner`, so `SpacetimeMetrics.SpatialRicciScalar` of it yields the conformal Ricci R̃.
+struct ConformalSlice{M <: SpacetimeMetrics.AbstractMetric} <: SpacetimeMetrics.AbstractMetric
+    inner :: M
+end
+function SpacetimeMetrics.metric(c::ConformalSlice, x::AbstractVector)
+    g = SpacetimeMetrics.metric(c.inner, x)
+    γ = SMatrix{3, 3}(g[i + 1, j + 1] for i in 1:3, j in 1:3)
+    γt = γ / det(γ)^(1 // 3)
+    T = eltype(γt)
+    o, z = one(T), zero(T)
+    return SMatrix{4, 4, T}(-o, z, z, z, z, γt[1, 1], γt[2, 1], γt[3, 1], z, γt[1, 2], γt[2, 2], γt[3, 2],
+                            z, γt[1, 3], γt[2, 3], γt[3, 3])
+end
+
+"`conformal_factor(m, xs)` — `ψ_exact = (det γ)^{1/12}` of the background data `m`."
+conformal_factor(m::SpacetimeMetrics.AbstractMetric, xs) = det(spatial_metric(m, xs))^(1 / 12)
+
+"`inverse_conformal_metric(m, xs)` — `γ̃^{ij} = (det γ)^{1/3} γ^{ij}` (an `SMatrix{3,3}`)."
+function inverse_conformal_metric(m::SpacetimeMetrics.AbstractMetric, xs)
+    γ = spatial_metric(m, xs)
+    return det(γ)^(1 / 3) * inv(γ)
+end
+
+"`conformal_metric(m, xs)` — `γ̃_{ij} = (det γ)^{-1/3} γ_{ij}` (det γ̃ = 1), an `SMatrix{3,3}`."
+function conformal_metric(m::SpacetimeMetrics.AbstractMetric, xs)
+    γ = spatial_metric(m, xs)
+    return γ / det(γ)^(1 // 3)
+end
+
+"""
+    conformal_christoffel(m, xs) -> SArray{Tuple{3,3,3}}
+
+The conformal Christoffel symbols `Γ̃^k_{ij} = ½ γ̃^{kl}(∂_i γ̃_{lj} + ∂_j γ̃_{li} − ∂_l γ̃_{ij})`
+of the determinant-normalised conformal metric γ̃, indexed `Γ[k,i,j] = Γ̃^k_{ij}`.
+The metric derivatives `∂_k γ̃_{ij}` come from `ForwardDiff` of `conformal_metric`
+(the flattened 9-vector is column-major, `∂γ[i + 3(j-1), k] = ∂_k γ̃_{ij}`).
+"""
+function conformal_christoffel(m::SpacetimeMetrics.AbstractMetric, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    J = ForwardDiff.jacobian(y -> SVector{9}(conformal_metric(m, y)), x)   # ∂_k γ̃_{ij} (flat ij, col-major)
+    γu = inverse_conformal_metric(m, x)
+    ∂(i, j, k) = J[i + 3 * (j - 1), k]
+    return SArray{Tuple{3, 3, 3}}(0.5 * sum(γu[k, l] * (∂(l, i, j) + ∂(l, j, i) - ∂(i, j, l)) for l in 1:3)
+                                  for k in 1:3, i in 1:3, j in 1:3)
+end
+
+"`conformal_ricci_scalar(m, xs)` — `R̃`, the Ricci scalar of the conformal metric γ̃."
+conformal_ricci_scalar(m::SpacetimeMetrics.AbstractMetric, xs) =
+    SpacetimeMetrics.SpatialRicciScalar(ConformalSlice(m), _slice_point(xs))
+
+"`conformal_AA(m, xs)` — `W = Ã_ij Ã^ij = det(γ)·A_ij A^ij`, the conformal traceless-extrinsic-curvature scalar."
+function conformal_AA(m::SpacetimeMetrics.AbstractMetric, xs)
+    γ = spatial_metric(m, xs)
+    γu = inv(γ)
+    K = extrinsic_curvature(m, xs)
+    A = K - (tr(γu * K) / 3) * γ
+    return det(γ) * sum(γu[i, k] * γu[j, l] * A[i, j] * A[k, l] for i in 1:3, j in 1:3, k in 1:3, l in 1:3)
+end
+
+# Conformal Laplacian of ψ_exact at xs: ∇̃²ψ = γ̃^{ij}∂_i∂_jψ + (∂_iγ̃^{ij})∂_jψ (det γ̃ = 1).
+function _conformal_laplacian_psi(m::SpacetimeMetrics.AbstractMetric, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    ψf(y) = conformal_factor(m, y)
+    Hψ = ForwardDiff.hessian(ψf, x)
+    gψ = ForwardDiff.gradient(ψf, x)
+    γtu = inverse_conformal_metric(m, x)
+    jac = ForwardDiff.jacobian(y -> SVector{9}(inverse_conformal_metric(m, y)), x)   # ∂_k γ̃^{ij} (flat ij, col-major)
+    divγ = SVector{3}(sum(jac[i + 3 * (j - 1), i] for i in 1:3) for j in 1:3)         # ∂_i γ̃^{ij}
+    return dot(γtu, Hψ) + dot(divγ, gψ)
+end
+
+"""
+    conformal_hamiltonian_residual(m, xs) -> Real
+
+The XCTS Hamiltonian residual `∇̃²ψ − ⅛R̃ψ − 1/12 K²ψ⁵ + ⅛Wψ⁻⁷` evaluated at the
+analytic `ψ = ψ_exact` of the background `m`. For vacuum data this is `0` — a
+free-data self-consistency check (and a constraint monitor).
+"""
+function conformal_hamiltonian_residual(m::SpacetimeMetrics.AbstractMetric, xs)
+    ψ = conformal_factor(m, xs)
+    R̃ = conformal_ricci_scalar(m, xs)
+    K = mean_curvature(m, xs)
+    W = conformal_AA(m, xs)
+    return _conformal_laplacian_psi(m, xs) - (1 / 8) * R̃ * ψ - (1 / 12) * K^2 * ψ^5 + (1 / 8) * W * ψ^(-7)
+end

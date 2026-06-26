@@ -1,0 +1,38 @@
+# M2 verification: physical diagnostics on the SKS free data. Confirms
+#   (a) a single hole with width = Inf reproduces the bare Kerr-Schild metric,
+#   (b) the apparent-horizon finder + Korzyński spin recover the analytic Kerr
+#       horizon: area = 8π M r₊, Christodoulou mass = M, spin J = M a, axis = ẑ.
+# Since the M1 solve reproduces ψ_exact to ~1e-11, these analytic-background values
+# equal the constructed solution's horizon mass and spin to that accuracy.
+
+using Test
+using XCTS
+using SpacetimeMetrics: metric, KerrSchild
+using StaticArrays: SVector
+
+@testset "diagnostics: horizon mass & spin" begin
+    # (a) single-hole limit reproduces bare Kerr-Schild.
+    M, a = 1.0, 0.6
+    sks = SuperposedKerrSchild([(mass = M, spin = a, width = Inf)])
+    ks = KerrSchild(M, a)
+    for xyz in (SVector(2.3, 0.4, -0.7), SVector(-1.8, 2.1, 0.9))
+        x = SVector(0.3, xyz[1], xyz[2], xyz[3])
+        @test metric(sks, x) ≈ metric(ks, x)
+    end
+
+    # (b) Schwarzschild horizon: area = 16π M², Christodoulou mass = M, spin = 0.
+    q0 = horizon_quantities(SuperposedKerrSchild([(mass = 1.0,)]); r_guess = 2.2)
+    @test q0.success
+    @test isapprox(q0.area, 16π * 1.0^2; rtol = 1e-3)
+    @test isapprox(q0.christodoulou_mass, 1.0; rtol = 1e-3)
+    @test abs(q0.spin) < 1e-3
+
+    # (b) Kerr a = 0.6: area = 8π M r₊, Christodoulou mass = M, spin = M a, axis = ẑ.
+    r₊ = M + sqrt(M^2 - a^2)
+    q = horizon_quantities(sks; r_guess = 1.05 * r₊)
+    @test q.success
+    @test isapprox(q.area, 8π * M * r₊; rtol = 1e-3)
+    @test isapprox(q.christodoulou_mass, M; rtol = 1e-3)
+    @test isapprox(q.spin, M * a; rtol = 1e-3)
+    @test isapprox(abs.(q.spin_axis), SVector(0.0, 0.0, 1.0); atol = 1e-2)
+end
