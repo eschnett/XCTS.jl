@@ -32,6 +32,7 @@ module XCTS
 
 include("newton.jl")
 include("freedata.jl")
+include("horizon_bc.jl")
 include("hamiltonian.jl")
 include("diagnostics.jl")
 include("coupled.jl")
@@ -42,6 +43,7 @@ export spatial_metric, extrinsic_curvature, mean_curvature, lapse, shift, adm_fi
 export conformal_factor, inverse_conformal_metric, conformal_metric, conformal_christoffel
 export conformal_ricci_scalar, conformal_AA, conformal_hamiltonian_residual
 export solve_hamiltonian
+export horizon_bc_cache, horizon_bc_load, horizon_bc_reaction, horizon_bc_residual, lapse_robin_background_a
 export apparent_horizon, horizon_quantities
 export solve_xcts, assemble_coupled_residual, assemble_coupled_jacobian, assemble_coupled_jacobian_tangent
 

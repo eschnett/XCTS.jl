@@ -71,7 +71,7 @@ at the numerical floor and the loop stops (stagnation).
 function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobian,
                       u0::AbstractVector{T}; tol::Real, rtol::Real = 1.0e-10, maxit::Integer,
                       posfloor::Union{Nothing, Real}, αmin::Real, verbose::Bool,
-                      linsolve = nothing, admissible = nothing,
+                      rstag::Real = 0, linsolve = nothing, admissible = nothing,
                       ptc_mass = nothing, ptc_dt0::Real = 1.0, ptc_dtmax::Real = 1.0e12,
                       ptc_maxreject::Integer = 50,
                       dogleg::Bool = false, tr_radius0::Real = -1.0, tr_radiusmax::Real = 1.0e6,
@@ -241,9 +241,19 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
             verbose && @info "newton: stagnated at floor" k rnorm
             break
         end
+        # Relative-stagnation stop (opt-in, `rstag > 0`): once a step reduces the
+        # residual by less than `rstag` (relative), we are at the numerical floor
+        # — e.g. the LU/conditioning limit of a Robin boundary term, where the
+        # solution is already at truncation but the residual no longer falls to the
+        # absolute `tol`. Accept the step and finish as converged.
+        floored = rstag > 0 && rnew ≥ (one(T) - T(rstag)) * rnorm
         u, R, rnorm = unew, Rnew, rnew
         push!(history, rnorm)
         verbose && @info "newton: step" k α rnorm
+        if floored
+            verbose && @info "newton: numerical floor (relative stagnation)" k rnorm
+            return NewtonResult{T}(u, true, length(history) - 1, rnorm, history)
+        end
     end
     return NewtonResult{T}(u, done(rnorm), maxit, rnorm, history)
 end

@@ -25,10 +25,10 @@
 using HexMeshes: Mesh, is_conforming
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, dof_coords,
                 boundary_dofs, assemble_mass, gauss_weights, gauss_jacobian_inv, precompute_gauss,
-                solve_dirichlet_lu, build_constraints
+                solve_dirichlet_lu, build_constraints, assemble_robin
 using StaticArrays: SVector, SMatrix, SArray
-using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, BLAS
-using SparseArrays: sparse, SparseMatrixCSC, blockdiag
+using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, BLAS, Diagonal
+using SparseArrays: sparse, SparseMatrixCSC, blockdiag, findnz
 using ForwardDiff: ForwardDiff
 using Krylov: gmres
 using IncompleteLU: ilu
@@ -625,6 +625,34 @@ end
 
 _mnorm2(e, M) = dot(e, M * e)
 
+# Embed a scalar `ndofs × ndofs` block matrix into the (f,f) diagonal block of the
+# coupled `NF·ndofs` Jacobian (field-major), shifting its `findnz` indices by `off =
+# (f-1)·ndofs`. Used for the ψ-block apparent-horizon reaction (off=0) and the Q-block
+# lapse Robin matrix (off=4·ndofs).
+function _embed_block(Jb::SparseMatrixCSC{Float64, Int}, n::Int, off::Int)
+    I, J, V = findnz(Jb)
+    return sparse(I .+ off, J .+ off, V, n, n)
+end
+
+# Jacobian rows of the Killing-horizon shift constraint  β^i − (Q/ψ³) s̃^i = 0  at
+# the excision nodes (`gs` scalar DOFs, `ss` their conformal unit normals). Each β^i
+# row (field i+1, global index i·ndofs+g) gets ∂/∂β^i = 1, ∂/∂Q = −s̃^i/ψ³,
+# ∂/∂ψ = 3Q s̃^i/ψ⁴ — the cross-field coupling that makes the BC consistent with the
+# solved (ψ,Q). Pairs with zeroing those rows of the assembled Jacobian.
+function _shift_constraint_jac(U, gs::Vector{Int}, ss::Vector{SVector{3, Float64}}, ndofs::Int, n::Int)
+    II = Int[]; JJ = Int[]; VV = Float64[]
+    @inbounds for (k, g) in enumerate(gs)
+        ψg = U[g]; Qg = U[4 * ndofs + g]; s = ss[k]
+        for i in 1:3
+            row = i * ndofs + g
+            push!(II, row); push!(JJ, i * ndofs + g); push!(VV, 1.0)            # ∂/∂β^i
+            push!(II, row); push!(JJ, 4 * ndofs + g); push!(VV, -s[i] / ψg^3)   # ∂/∂Q
+            push!(II, row); push!(JJ, g); push!(VV, 3 * Qg * s[i] / ψg^4)       # ∂/∂ψ
+        end
+    end
+    return sparse(II, JJ, VV, n, n)
+end
+
 # ---- Mortar (non-conforming mesh) coupling for the field-major coupled vector ----
 # The scalar constraint operator `C` (ndofs × n_indep, `u_full = C·u_indep`, from
 # `build_constraints`) is applied per field — the coupled constraint is the
@@ -714,9 +742,33 @@ degree `p`. Inner excision Dirichlet from the analytic background; outer either 
 compactified i⁰ values (ψ=1, β=0, Q=1) or, with `compactified=false`, the exact
 background (finite-domain validation). Returns `(; U, result, relψ, relβ, relQ,
 dof, tq)` with per-field mass-weighted relative L² errors versus the background.
+
+With `horizon_bc = true` the excision faces carry the Cook–Pfeiffer θ = 0
+apparent-horizon Robin condition on ψ instead of Dirichlet (β and Q stay Dirichlet
+to the background); the excision sphere should be horizon-fitted. The boundary
+geometry/`K` is the background's (consistent here: β,Q are pinned to it at the face),
+so the ψ-block boundary reaction adds cleanly to the assembled `:tangent`/`:lu`
+Jacobian. `horizon_centers` overrides the excision-sphere centres. Not supported
+with the matrix-free `method = :gmres`.
+
+With `shift_bc = true` the excision β instead carries the Killing-horizon condition
+β^i = (Q/ψ³) s̃^i + Ω_r ξ^i, imposed by replacing the β rows of the residual/Jacobian
+with that (ψ,Q)-coupled constraint. The normal part (β⊥ = α) the Kerr-Schild horizon
+satisfies exactly, so a horizon-fitted non-spinning solve recovers the background.
+`spin_omega` (Ω_r) and `spin_axis` (â) set the tangential rigid rotation β∥ = Ω_r ξ,
+ξ^i = â × (x−c) — `spin_omega = 0` is non-spinning; `spin_omega ≠ 0` injects rotation.
+
+With `lapse_bc = :robin` the excision Q = αψ carries a linear Robin gauge condition
+γ̃^{ij}∂_iQ n̂_j + a Q = 0 (assembled once on the Q-block via `assemble_robin`) instead
+of Dirichlet. `lapse_robin_a = :background` (default) uses the coefficient the
+Kerr-Schild background satisfies, so a horizon-fitted solve recovers it; pass a `Real`
+or `a(x)` for a physical gauge (`a = 0` ⇒ the natural Neumann condition γ̃∇Q·n̂ = 0).
 """
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
+                    horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
+                    spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
+                    lapse_bc::Symbol = :dirichlet, lapse_robin_a = :background,
                     compactified::Bool = true, tol::Real = 1.0e-10, maxit::Integer = 50,
                     verbose::Bool = false, method::Symbol = :tangent, init::Symbol = :flat,
                     u0::Union{Nothing, AbstractVector} = nothing, tangent_backend::Symbol = :auto,
@@ -753,14 +805,95 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     end
     P = precompute_gauss(mesh, tq, freedata)
 
-    residual(U) = assemble_coupled_residual(U, dof, mesh, tq, w, Ji, P)
-
     coords = dof_coords(dof, mesh, refel)
     finite = [all(isfinite, x) for x in coords]
+
+    # Apparent-horizon (Cook–Pfeiffer θ=0) Robin BC on the ψ-block at the excision
+    # faces (background-K geometry; β,Q remain Dirichlet to that background). The
+    # boundary load is added to the ψ rows of the residual; the reaction (ψ-only,
+    # since K is background) is embedded into the (ψ,ψ) Jacobian block below.
+    (horizon_bc || shift_bc) && method === :gmres &&
+        throw(ArgumentError("horizon_bc/shift_bc need an assembled Jacobian; use method=:tangent or :lu"))
+    hcache = horizon_bc ?
+        (horizon_centers === nothing ?
+            horizon_bc_cache(m, dof, mesh, refel, qr; tags = inner_tags) :
+            horizon_bc_cache(m, dof, mesh, refel, qr; centers = horizon_centers, tags = inner_tags)) :
+        nothing
+
+    # Killing-horizon shift BC (M3): replace the inner β Dirichlet with the full
+    # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + Ω_r ξ^i — normal part β⊥ = α = Q/ψ
+    # (s̃ = background conformal unit normal), tangential part β∥ = Ω_r ξ a rigid
+    # rotation about `spin_axis` (ξ^i = â × (x−c), the azimuthal Killing vector of the
+    # excision sphere). `spin_omega = 0` ⇒ non-spinning. The Kerr-Schild horizon
+    # satisfies the normal part exactly (β⊥ = α at r=2M), so a horizon-fitted
+    # non-spinning solve recovers the background; Ω_r ≠ 0 injects physical rotation.
+    # Imposed by replacing the β residual/Jacobian rows with the (ψ,Q-coupled)
+    # constraint; the Ω_r ξ term is field-independent so it enters only the residual.
+    shift_g = Int[]
+    shift_s = SVector{3, Float64}[]
+    shift_xi = SVector{3, Float64}[]
+    if shift_bc
+        cs = horizon_centers === nothing ? _default_centers(m) :
+             [SVector{3, Float64}(c) for c in horizon_centers]
+        â = SVector{3, Float64}(spin_axis)
+        â = â / sqrt(dot(â, â))                  # unit spin axis
+        for g in boundary_dofs(dof, mesh; tags = inner_tags)
+            c = _nearest_center(coords[g], cs)
+            r = SVector{3, Float64}(coords[g][1] - c[1], coords[g][2] - c[2], coords[g][3] - c[3])
+            push!(shift_g, g)
+            push!(shift_s, _conformal_unit_normal(m, coords[g], c))
+            push!(shift_xi, SVector(â[2] * r[3] - â[3] * r[2],   # ξ = â × (x−c)
+                                    â[3] * r[1] - â[1] * r[3],
+                                    â[1] * r[2] - â[2] * r[1]))
+        end
+    end
+    Ωr = Float64(spin_omega)
+
+    # Lapse (Q=αψ) gauge BC (M4): replace the inner Q Dirichlet with a linear Robin
+    # γ̃^{ij}∂_iQ n̂_j + a Q = 0 on the excision (a free gauge choice). Assembled once on
+    # the Q-block via assemble_robin (it is LINEAR — `a`,`g` are field-independent).
+    # `lapse_robin_a = :background` uses the coefficient the Kerr-Schild background
+    # satisfies (⇒ recovers it, validating the machinery); pass a `Real`/`a(x)` for a
+    # physical gauge (e.g. `a = 0` ⇒ the natural Neumann condition γ̃∇Q·n̂ = 0).
+    lapse_bc in (:dirichlet, :robin) ||
+        throw(ArgumentError("lapse_bc must be :dirichlet or :robin, got :$lapse_bc"))
+    lapse_bc === :robin && method === :gmres &&
+        throw(ArgumentError("lapse_bc=:robin needs an assembled Jacobian; use method=:tangent or :lu"))
+    Klap = if lapse_bc === :robin
+        csL = horizon_centers === nothing ? _default_centers(m) :
+              [SVector{3, Float64}(c) for c in horizon_centers]
+        af = lapse_robin_a === :background ? (x -> lapse_robin_background_a(m, x, _nearest_center(x, csL))) :
+             lapse_robin_a isa Real ? (x -> Float64(lapse_robin_a)) : lapse_robin_a
+        first(assemble_robin(dof, mesh, refel, qr; tags = inner_tags, a = af, g = x -> 0.0))
+    else
+        nothing
+    end
+
+    function residual(U)
+        R = assemble_coupled_residual(U, dof, mesh, tq, w, Ji, P)
+        horizon_bc && (@views R[1:ndofs] .+= horizon_bc_load(hcache, U[1:ndofs]))
+        if shift_bc
+            @inbounds for (k, g) in enumerate(shift_g)
+                c = U[4 * ndofs + g] / U[g]^3        # Q/ψ³
+                s = shift_s[k]; ξ = shift_xi[k]
+                for i in 1:3
+                    R[i * ndofs + g] = U[i * ndofs + g] - c * s[i] - Ωr * ξ[i]
+                end
+            end
+        end
+        lapse_bc === :robin &&
+            (@views R[(4 * ndofs + 1):(5 * ndofs)] .+= Klap * U[(4 * ndofs + 1):(5 * ndofs)])
+        return R
+    end
+
     dir = Dict{Int, Float64}()
+    # ψ (field 1) is free under the Robin BC; β (2,3,4) under the shift BC; Q (5) under
+    # the lapse Robin; the rest keep their Dirichlet-to-background at the excision.
+    innerfields = Tuple(f for f in 1:NF if !(horizon_bc && f == 1) &&
+                        !(shift_bc && 2 <= f <= 4) && !(lapse_bc === :robin && f == 5))
     for g in boundary_dofs(dof, mesh; tags = inner_tags)
         fields = _exact_fields(m, coords[g])
-        for f in 1:NF
+        for f in innerfields
             dir[gidx(f, g, ndofs)] = fields[f]
         end
     end
@@ -841,6 +974,34 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
     else
         throw(ArgumentError("method must be :tangent, :lu or :gmres, got :$method"))
+    end
+
+    # Add the ψ-block apparent-horizon boundary reaction to the assembled Jacobian,
+    # consistent with the residual's boundary load (ψ-only — K is background geometry).
+    if horizon_bc
+        base_jac = jacobian
+        jacobian = U -> base_jac(U) + _embed_block(horizon_bc_reaction(hcache, U[1:ndofs]), n, 0)
+    end
+
+    # Replace the excision β rows of the assembled Jacobian with the Killing-horizon
+    # shift constraint (zero the PDE rows via the row mask, add the (ψ,Q)-coupled
+    # constraint Jacobian) — matching the residual's β-row replacement.
+    if shift_bc
+        shift_rowmask = zeros(Float64, n)
+        for g in shift_g, i in 1:3
+            shift_rowmask[i * ndofs + g] = 1.0
+        end
+        Dmask = Diagonal(shift_rowmask)
+        shift_jac = jacobian
+        jacobian = U -> (J = shift_jac(U); J - Dmask * J + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
+    end
+
+    # Add the Q-block lapse Robin matrix to the assembled Jacobian (constant — the BC
+    # is linear, so it is built once and reused, matching the residual's Q-block term).
+    if lapse_bc === :robin
+        Klap_emb = _embed_block(Klap, n, 4 * ndofs)
+        lap_jac = jacobian
+        jacobian = U -> lap_jac(U) + Klap_emb
     end
 
     # Keep ψ (block 1) and Q (block 5) positive; β may be negative.

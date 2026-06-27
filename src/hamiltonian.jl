@@ -24,7 +24,7 @@ using HexMeshes: Mesh, is_conforming
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler,
                 dof_coords, boundary_dofs, assemble_mass, assemble_stiffness,
                 gauss_weights, precompute_gauss, assemble_load_cached, assemble_reaction_cached,
-                build_constraints
+                build_constraints, solve_dirichlet_lu
 using StaticArrays: SVector
 using LinearAlgebra: dot, transpose
 using SparseArrays: sparse
@@ -43,10 +43,17 @@ For `make_compactified_shell_mesh` the i⁰ face is tag `1` and the inner excisi
 face is tag `2` (the defaults). Returns `(; psi, exact, relL2, result, dof, tq,
 refel, coords, finite)`, where `relL2` is the mass-weighted relative L² error
 versus `ψ_exact` over the finite (non-i⁰) DOFs.
+
+With `horizon_bc = true` the inner excision faces instead carry the Cook–Pfeiffer
+θ = 0 apparent-horizon Robin condition on ψ (see [`horizon_bc_cache`](@ref)); the
+excision sphere should be horizon-fitted for the background to be a solution.
+`horizon_centers` overrides the excision-sphere centres (default: the hole centres).
 """
 function solve_hamiltonian(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                            q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
-                           tol::Real = 1.0e-12, maxit::Integer = 50, verbose::Bool = false)
+                           horizon_bc::Bool = false, horizon_centers = nothing,
+                           tol::Real = horizon_bc ? 1.0e-9 : 1.0e-12,
+                           maxit::Integer = 50, verbose::Bool = false)
     refel = ReferenceElement(Float64, p)
     qr = QuadratureRule(refel, q)
     tq = TensorQuadrature(refel, qr, Val(3))
@@ -65,14 +72,35 @@ function solve_hamiltonian(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p:
     fsource(c, ψ) = c[1] * ψ + c[2] * ψ^5 + c[3] * ψ^(-7)
     fdsource(c, ψ) = c[1] + 5 * c[2] * ψ^4 - 7 * c[3] * ψ^(-8)
 
-    residual(u) = K * u + assemble_load_cached(dof, mesh, tq, w, u, P, fsource)
-    jacobian(u) = K + assemble_reaction_cached(dof, mesh, tq, w, u, P, fdsource)
+    # Apparent-horizon (Cook–Pfeiffer θ=0) Robin BC on ψ at the excision faces: a
+    # nonlinear surface integral added to the residual/Jacobian, replacing the inner
+    # Dirichlet. The (A, B) coefficients are background-geometry only and cached once.
+    hcache = if horizon_bc
+        horizon_centers === nothing ?
+            horizon_bc_cache(m, dof, mesh, refel, qr; tags = inner_tags) :
+            horizon_bc_cache(m, dof, mesh, refel, qr; centers = horizon_centers, tags = inner_tags)
+    else
+        nothing
+    end
+
+    function residual(u)
+        r = K * u + assemble_load_cached(dof, mesh, tq, w, u, P, fsource)
+        return horizon_bc ? r + horizon_bc_load(hcache, u) : r
+    end
+    function jacobian(u)
+        j = K + assemble_reaction_cached(dof, mesh, tq, w, u, P, fdsource)
+        return horizon_bc ? j + horizon_bc_reaction(hcache, u) : j
+    end
 
     coords = dof_coords(dof, mesh, refel)
     finite = [all(isfinite, x) for x in coords]
     dir = Dict{Int, Float64}()
-    for d in boundary_dofs(dof, mesh; tags = inner_tags)
-        dir[d] = conformal_factor(m, coords[d])
+    if !horizon_bc
+        # Dirichlet-to-background excision (default). With `horizon_bc` the inner
+        # faces carry the geometric Robin condition instead, so leave them free.
+        for d in boundary_dofs(dof, mesh; tags = inner_tags)
+            dir[d] = conformal_factor(m, coords[d])
+        end
     end
     for d in boundary_dofs(dof, mesh; tags = outer_tags)
         dir[d] = 1.0
@@ -90,9 +118,15 @@ function solve_hamiltonian(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p:
     # the original full-space path unchanged (`C === nothing`).
     C, indep = is_conforming(mesh) ? (nothing, collect(1:dof.ndofs)) :
                build_constraints(dof, mesh, refel)
+    # The apparent-horizon Robin reaction can make the (symmetric) Jacobian
+    # indefinite, so use the LU solve instead of the SPD Cholesky default.
     if C === nothing
+        lin = horizon_bc ?
+              ((KJ, b) -> solve_dirichlet_lu(KJ, b, Dict{Int, Float64}(d => 0.0 for d in keys(dir)), dof.ndofs)) :
+              nothing
         res = _newton_core(dof.ndofs, dir, residual, jacobian, u0;
-                           tol = tol, maxit = maxit, posfloor = 0.0, αmin = 1//1024, verbose = verbose)
+                           tol = tol, maxit = maxit, posfloor = 0.0, αmin = 1//1024, verbose = verbose,
+                           rstag = horizon_bc ? 1.0e-2 : 0.0, linsolve = lin)
     else
         Ct = transpose(C)
         nind = length(indep)
@@ -107,8 +141,12 @@ function solve_hamiltonian(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p:
         u0_ind = u0[indep]
         residual_ind(uind) = Ct * residual(C * uind)
         jacobian_ind(uind) = sparse(Ct * jacobian(C * uind) * C)
+        lin_ind = horizon_bc ?
+                  ((KJ, b) -> solve_dirichlet_lu(KJ, b, Dict{Int, Float64}(d => 0.0 for d in keys(dir_ind)), nind)) :
+                  nothing
         res_ind = _newton_core(nind, dir_ind, residual_ind, jacobian_ind, u0_ind;
-                               tol = tol, maxit = maxit, posfloor = 0.0, αmin = 1//1024, verbose = verbose)
+                               tol = tol, maxit = maxit, posfloor = 0.0, αmin = 1//1024, verbose = verbose,
+                               rstag = horizon_bc ? 1.0e-2 : 0.0, linsolve = lin_ind)
         res = NewtonResult(C * res_ind.u, res_ind.converged, res_ind.iters, res_ind.rnorm, res_ind.history)
     end
 
