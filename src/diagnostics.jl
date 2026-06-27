@@ -14,7 +14,11 @@
 using SpacetimeMetrics
 using ApparentHorizonFinder: ADMVars, find_horizon
 using KorzynskiSpin: horizon_spin
-using StaticArrays: SVector
+using HexMeshes: Mesh, locate_point, element_point_and_jac, tensor_interp_grad
+using HexCGSEM: DofHandler, ReferenceElement
+using StaticArrays: SVector, SMatrix, SArray
+using LinearAlgebra: inv, transpose
+using ForwardDiff: ForwardDiff
 
 """
     apparent_horizon(m; origin = SVector(0.05, 0.0, 0.0), lmax = 16, r_guess = 2.0,
@@ -47,6 +51,89 @@ horizon_quantities(m::SpacetimeMetrics.AbstractMetric; kwargs...) = horizon_quan
 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor)
     res = horizon_spin(hor, x -> spatial_metric(m, x), x -> extrinsic_curvature(m, x))
+    Mirr = sqrt(res.area / (16π))
+    J = res.J
+    Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))
+    return (; success = hor.success, area = res.area, irreducible_mass = Mirr, spin = J,
+            christodoulou_mass = Mch, spin_axis = res.axis_embedding)
+end
+
+# ---- Diagnostics on the SOLVED data (not the analytic background) ----------------
+#
+# The horizon finder/spin need (γ, ∂γ, K) at arbitrary points. For the SOLVED coupled
+# data `U` (field-major [ψ; β¹; β²; β³; Q]) these are reconstructed from the
+# FE-evaluated solved fields and the analytic free data: γ_ij = ψ⁴ γ̃_ij,
+# ∂_k γ_ij = 4ψ³(∂_kψ)γ̃_ij + ψ⁴ ∂_kγ̃_ij, and K_ij = ψ⁻² lower(Ã)_ij + (K/3)γ_ij with
+# Ã^{ij} = (ψ⁷/2Q)(L̃β)^{ij} — the SAME operators the coupled solve uses (`_Mcov`,
+# `_Lf`, `_lower`). ψ, ∇ψ, β, ∂β, Q come from `tensor_interp_grad` at the located
+# element/reference point; the conformal free data (γ̃, Γ̃, K, ∂γ̃) from the background.
+# Points outside the (excised) domain fall back to the background — benign for a
+# horizon that lies in the domain interior (excision strictly inside it).
+
+function _solved_geometry(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+                          mesh::Mesh{3}, refel::ReferenceElement, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    e, ξ = locate_point(mesh, x)
+    if e == 0
+        f = adm_fields(m, x)                          # outside the domain: background
+        return (f.γ, f.∂γ, f.K)
+    end
+    N = refel.p + 1
+    ndofs = dof.ndofs
+    nl = dof.nlocal
+    _, J = element_point_and_jac(mesh, e, ξ)
+    JiT = transpose(inv(J))
+    ue = Array{Float64, 3}(undef, N, N, N)
+    function fg(fld)
+        @inbounds for nd in 1:nl
+            ue[nd] = U[(fld - 1) * ndofs + dof.local2global[nd, e]]
+        end
+        val, gref = tensor_interp_grad(ue, ξ[1], ξ[2], ξ[3], refel.nodes)
+        return val, JiT * gref                        # physical gradient
+    end
+    ψ, ∇ψ = fg(1)
+    b1, gb1 = fg(2); b2, gb2 = fg(3); b3, gb3 = fg(4)
+    Q, _ = fg(5)
+    dβ = SMatrix{3, 3, Float64}(gb1[1], gb2[1], gb3[1], gb1[2], gb2[2], gb3[2], gb1[3], gb2[3], gb3[3])  # dβ[i,k]=∂_kβ^i
+    γ̃d = conformal_metric(m, x)
+    γ̃u = inverse_conformal_metric(m, x)
+    Γ̃ = conformal_christoffel(m, x)
+    K = mean_curvature(m, x)
+    ∂γ̃ = ForwardDiff.jacobian(y -> SVector{9}(conformal_metric(m, y)), x)   # ∂_kγ̃_ij (flat ij, col-major)
+    γ = ψ^4 * γ̃d
+    ∂γ = SArray{Tuple{3, 3, 3}}(4 * ψ^3 * ∇ψ[k] * γ̃d[i, j] + ψ^4 * ∂γ̃[i + 3 * (j - 1), k]
+                                for i in 1:3, j in 1:3, k in 1:3)
+    Ãup = (ψ^7 / (2 * Q)) * _Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u)
+    Kij = ψ^(-2) * _lower(Ãup, γ̃d) + (K / 3) * γ
+    return (γ, ∂γ, Kij)
+end
+
+"""
+    apparent_horizon(m, U, dof, mesh, refel; origin, lmax, r_guess, maxiters, verbosity) → horizon
+
+Locate the apparent horizon of the SOLVED coupled data `U` (from [`solve_xcts`]) on
+`mesh` at degree `refel.p`, reconstructing (γ, ∂γ, K) from the solved fields and the
+free data of background `m` (see [`_solved_geometry`](@ref)). The excision should lie
+strictly inside the horizon so the finder samples within the domain.
+"""
+function apparent_horizon(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+                          mesh::Mesh{3}, refel::ReferenceElement; origin = SVector(0.05, 0.0, 0.0),
+                          lmax::Integer = 16, r_guess::Real = 2.0, maxiters::Integer = 300, verbosity::Integer = 0)
+    admvars(x) = (g = _solved_geometry(m, U, dof, mesh, refel, x); ADMVars(g[1], g[2], g[3]))
+    return find_horizon(admvars, SVector{3, Float64}(origin), lmax, Float64(r_guess), 0.0, maxiters; verbosity)
+end
+
+"""
+    horizon_quantities(m, U, dof, mesh, refel; kwargs...) → NamedTuple
+
+Horizon area / irreducible & Christodoulou mass / Korzyński spin of the SOLVED data
+`U`, via the solved-data apparent horizon and reconstructed (γ, K).
+"""
+function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+                            mesh::Mesh{3}, refel::ReferenceElement; kwargs...)
+    hor = apparent_horizon(m, U, dof, mesh, refel; kwargs...)
+    res = horizon_spin(hor, x -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
+                       x -> _solved_geometry(m, U, dof, mesh, refel, x)[3])
     Mirr = sqrt(res.area / (16π))
     J = res.J
     Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))

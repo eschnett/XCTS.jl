@@ -8,6 +8,8 @@
 using Test
 using XCTS
 using SpacetimeMetrics: metric, KerrSchild
+using HexMeshes: make_shell_mesh
+using HexCGSEM: ReferenceElement
 using StaticArrays: SVector
 
 @testset "diagnostics: horizon mass & spin" begin
@@ -35,4 +37,30 @@ using StaticArrays: SVector
     @test isapprox(q.christodoulou_mass, M; rtol = 1e-3)
     @test isapprox(q.spin, M * a; rtol = 1e-3)
     @test isapprox(abs.(q.spin_axis), SVector(0.0, 0.0, 1.0); atol = 1e-2)
+end
+
+@testset "diagnostics on solved data" begin
+    # The solved-data finder reconstructs (γ,∂γ,K) from a SOLVED coupled solution and
+    # recovers the horizon. Single Schwarzschild BH, excision strictly inside the
+    # horizon (R1 = 1.5 < r₊ = 2) so the finder samples within the domain; the solved
+    # data reproduces the background, so M_irr → 1 and area → 16π.
+    m = SuperposedKerrSchild([(mass = 1.0,)])
+    p = 4
+    mesh = make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet)
+    sol = solve_xcts(m, mesh, p; init = :seed)
+    refel = ReferenceElement(Float64, p)
+
+    # point-wise reconstruction matches the background to the solve accuracy
+    xchk = SVector(2.2, 0.3, -0.4)
+    γs, _, Ks = XCTS._solved_geometry(m, sol.U, sol.dof, mesh, refel, xchk)
+    fb = XCTS.adm_fields(m, xchk)
+    @test maximum(abs, γs - fb.γ) < 1e-3
+    @test maximum(abs, Ks - fb.K) < 1e-2
+
+    # solved-data horizon recovers Schwarzschild: area = 16π, M_irr = 1, spin ≈ 0
+    q = horizon_quantities(m, sol.U, sol.dof, mesh, refel; lmax = 8, r_guess = 2.0, maxiters = 300)
+    @test q.success
+    @test isapprox(q.area, 16π; rtol = 2e-3)
+    @test isapprox(q.irreducible_mass, 1.0; rtol = 2e-3)
+    @test abs(q.spin) < 5e-3
 end
