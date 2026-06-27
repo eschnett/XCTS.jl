@@ -9,7 +9,7 @@
 
 using Test
 using XCTS
-using HexMeshes: make_shell_mesh
+using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh, is_conforming
 using StaticArrays: SVector
 
 @testset "apparent-horizon Robin BC on ψ" begin
@@ -107,4 +107,22 @@ end
                     lapse_bc = :robin, lapse_robin_a = 0.0, init = :seed)
     @test sn.result.converged
     @test sn.relQ > 10 * s3.relQ                            # genuinely different slicing
+end
+
+@testset "AH BCs on a non-conforming mortar mesh" begin
+    # The full quasi-equilibrium excision (ψ θ=0 Robin + Killing-horizon shift + lapse
+    # Robin) on a one-hole-ball MORTAR mesh. The excision sits off the mortar seam
+    # (interface at R_mid, hole at R1=2), so its DOFs stay independent under the
+    # constraint operator — the BCs compose with the mortar reduction. Converges and
+    # recovers the background spectrally.
+    m = SuperposedKerrSchild([(mass = 1.0,)])
+    mesh = make_one_hole_ball_mortar_mesh(Float64, 2.0, Inf, 1; inner_bc = :dirichlet)
+    @test !is_conforming(mesh)
+    kw = (; mortar = true, horizon_bc = true, shift_bc = true, lapse_bc = :robin, init = :seed)
+    s2 = solve_xcts(m, mesh, 2; kw...)
+    s3 = solve_xcts(m, mesh, 3; kw...)
+    @test s2.result.converged && s3.result.converged
+    @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8
+    @test s3.relψ < s2.relψ / 2 && s3.relβ < s2.relβ / 2 && s3.relQ < s2.relQ / 2   # spectral
+    @test s3.relψ < 1e-4
 end
