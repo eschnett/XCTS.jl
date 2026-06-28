@@ -1,48 +1,55 @@
-# M4 demonstration: binary superposed-Kerr-Schild initial data on the TOUCHING
-# two-ball mesh (compactified to i⁰), holes close together at (±d/2, 0, 0).
+# Binary black holes: the supported SpEC superposed-Kerr-Schild construction on a
+# two-hole MORTAR mesh, compactified to i⁰, with the isolated-horizon excision BCs
+# (Cook–Pfeiffer θ=0 Robin on ψ + no-shear shift incl. orbital corotation), solved by
+# ILU-preconditioned GMRES Newton-Krylov. Reports the independent ADM constraint
+# violation, the ADM mass & spin at i⁰, and each hole's apparent-horizon mass & spin.
 #
-# Run: JULIA_NUM_THREADS=8 julia --project=. examples/solve_binary_bh.jl
-# Optional CLI args: d (separation, default 3.0)   width (attenuation, default 1.5)
+# Mass convention: bare masses sum to 1 (M₁ = M₂ = ½). The excision radius R1 is each
+# hole's horizon (r₊ = 2M); the common horizon is approached by decreasing d (see
+# `continuation_separation.jl`). Realistic resolutions belong on Symmetry (see `run.sh`);
+# this script runs a modest case to demonstrate the pipeline end-to-end. The close
+# at-rest binary need not converge (the documented compactness ceiling).
 #
-# Free data uses the 3+1 superposition (α-1, βⁱ, γ_ij-δ_ij) — superposing the
-# 4-metric breaks the lapse signature for close holes. With moderate attenuation
-# the close binary converges; at full strength the configuration has a COMMON
-# apparent horizon but the coupled solve does not converge in that strong regime.
+# Run (threaded): JULIA_NUM_THREADS=8 julia --project=. examples/solve_binary_bh.jl
+# Optional CLI args: d (separation, default 3.0)   p (degree, default 2)   Ω₀ (orbital, default 0.0)
 
 using XCTS
-using HexMeshes: make_two_ball_mesh
+using HexMeshes: make_two_hole_ball_mortar_mesh
+using HexCGSEM: ReferenceElement
 using StaticArrays: SVector
 using Printf
 
-d = length(ARGS) ≥ 1 ? parse(Float64, ARGS[1]) : 3.0
-width = length(ARGS) ≥ 2 ? parse(Float64, ARGS[2]) : 1.5
-M = 1.0
+d  = length(ARGS) ≥ 1 ? parse(Float64, ARGS[1]) : 3.0
+p  = length(ARGS) ≥ 2 ? parse(Int, ARGS[2]) : 2
+Ω₀ = length(ARGS) ≥ 3 ? parse(Float64, ARGS[3]) : 0.0
+M  = 0.5                                              # M₁ = M₂ = ½  (bare masses sum to 1)
+R1 = 2M                                               # excision = horizon r₊ = 2M
 
-m = SuperposedKerrSchild([(mass = M, position = ( d / 2, 0.0, 0.0), width = width),
-                          (mass = M, position = (-d / 2, 0.0, 0.0), width = width)])
-mesh = make_two_ball_mesh(Float64, 1.0, Inf, d, 2; M_h = 1, M_b = 1, M_i = 1, M_s = 1,
-                          inner_bc = :dirichlet, mode = :touching)
-@printf("Binary SKS (M=%.1f each) at (±%.2f, 0, 0), touching two-ball, i⁰; attenuation width=%.1f\n",
-        M, d / 2, width)
-@printf("mesh: Ne=%d elements\n", mesh.Ne)
+m = SuperposedKerrSchildSpEC([(mass = M, position = ( d / 2, 0.0, 0.0), width = d),
+                              (mass = M, position = (-d / 2, 0.0, 0.0), width = d)])
+mesh = make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, 4; M_f = 2, M_h = 1, M_i = 1, M_s = 1,
+                                      inner_bc = :dirichlet)
+refel = ReferenceElement(Float64, p)
+@printf("Binary SKS (SpEC, M=%.2f each) at (±%.2f, 0, 0), two-hole mortar, i⁰; width=%.1f, Ω₀=%.3f\n",
+        M, d / 2, d, Ω₀)
+@printf("isolated-horizon excision BCs (θ=0 Robin ψ + no-shear shift); ILU-GMRES; Ne=%d, p=%d\n", mesh.Ne, p)
 
-t = @elapsed s = solve_xcts(m, mesh, 2; init = :seed)
+t = @elapsed s = solve_xcts(m, mesh, p; mortar = true, horizon_bc = true, shift_bc = true,
+                            orbital_omega = Ω₀, linear = :ilu_gmres, globalization = :dogleg, init = :seed)
 h = s.result.history
-@printf("coupled solve: converged=%s in %d Newton steps, residual %.2e → %.2e   (%.0fs)\n",
+@printf("coupled solve: converged=%s in %d Newton steps, ‖R‖ %.2e → %.2e   (%.0fs)\n",
         s.result.converged, s.result.iters, h[1], h[end], t)
-@printf("  deviation from superposed seed:  ψ=%.2e  β=%.2e  Q=%.2e\n", s.relψ, s.relβ, s.relQ)
 
-# Individual apparent horizons (background geometry; the solved ψ moves only ~1e-3).
+# Independent ADM constraint violation (a code path separate from the XCTS operator).
+c = constraint_norms(m, mesh, refel; source = :solved, U = s.U, dof = s.dof)
+@printf("  independent ADM constraints: L²(H)=%.2e  L²(M)=%.2e  (i⁰ layer excluded)\n", c.L2_H, c.L2_M)
+
+# ADM mass & spin at i⁰ (surface integral), and each hole's apparent-horizon mass/spin.
+adm = adm_quantities(m, s.U, s.dof, mesh, refel; R = 30.0)
+@printf("  M_ADM=%.4f  J_ADM=(%.3f, %.3f, %.3f)\n", adm.M_ADM, adm.J_ADM[1], adm.J_ADM[2], adm.J_ADM[3])
 for (lbl, x0) in (("hole +", SVector(d / 2, 0.0, 0.0)), ("hole −", SVector(-d / 2, 0.0, 0.0)))
-    a = apparent_horizon(m; origin = x0, lmax = 12, r_guess = 1.3, maxiters = 600)
-    a.success && @printf("  %s apparent horizon: area=%.3f  M_irr=%.3f\n", lbl, a.area, sqrt(a.area / 16π))
+    q = horizon_quantities(m, s.U, s.dof, mesh, refel; origin = x0, lmax = 10, r_guess = 1.2R1, maxiters = 400)
+    q.success && @printf("  %s apparent horizon: M_irr=%.4f  spin J=%.3e\n", lbl, q.irreducible_mass, q.spin)
 end
-
-# Whether a COMMON horizon exists depends on attenuation: full strength (width=Inf)
-# has one (areal radius ≈ 5.3), but that regime does not converge.
-ch = apparent_horizon(m; origin = SVector(0.0, 0.0, 0.0), lmax = 16, r_guess = 2.5, maxiters = 800)
-if ch.success && sqrt(ch.area / (4π)) > 1.8
-    @printf("  COMMON apparent horizon: areal radius=%.3f  M_irr=%.3f\n", sqrt(ch.area / 4π), sqrt(ch.area / 16π))
-else
-    @printf("  no common horizon at width=%.1f (full-strength width=Inf has one, but does not converge)\n", width)
-end
+@printf("Note: M_ADM < M_AH1 + M_AH2 is physical (negative binding energy). Close common-horizon\n")
+@printf("      binaries require the separation continuation (continuation_separation.jl) on Symmetry.\n")

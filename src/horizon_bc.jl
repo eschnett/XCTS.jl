@@ -106,28 +106,6 @@ horizon_bc_load(cache::BoundaryQuadCache, u) = assemble_boundary_load(cache, u, 
 horizon_bc_reaction(cache::BoundaryQuadCache, u) = assemble_boundary_reaction(cache, u, _daddker)
 
 """
-    lapse_robin_background_a(m, xs, c) → Real
-
-Background-matching Robin coefficient `a(x)` for the lapse `Q = αψ` at the excision:
-the value for which the (linear, homogeneous) Robin condition `γ̃ⁱʲ ∂ᵢQ n̂ⱼ + a Q = 0`
-is satisfied by the background, with `n̂` the domain-outward coordinate unit normal
-(`= −r̂` on the inner face). `a = −(γ̃ⁱʲ ∂ᵢQ_bg n̂ⱼ)/Q_bg`. Imposing it (via
-`assemble_robin` on the Q-block, replacing the Q Dirichlet) recovers the background —
-the lapse-BC machinery's validation. A physical gauge (e.g. Cook–Pfeiffer Eq. 59a/59b)
-just uses a different `a`.
-"""
-function lapse_robin_background_a(m::SpacetimeMetrics.AbstractMetric, xs, c)
-    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
-    Qf(y) = lapse(m, y) * conformal_factor(m, y)
-    Qx = Qf(x)
-    gQ = ForwardDiff.gradient(Qf, x)
-    γu = inverse_conformal_metric(m, x)
-    r = SVector(x[1] - c[1], x[2] - c[2], x[3] - c[3])
-    n̂ = -r / sqrt(dot(r, r))                  # domain-outward at the inner (excision) face
-    return -dot(n̂, γu * gQ) / Qx              # a = −(γ̃ⁱʲ ∂ᵢQ n̂ⱼ)/Q
-end
-
-"""
     horizon_bc_residual(m, xs, c = _nearest_center(xs, _default_centers(m))) → Real
 
 Residual of Cook–Pfeiffer Eq. 48 evaluated on the analytic background ψ_exact of

@@ -7,10 +7,6 @@ function _section(label)
 end
 
 @testset verbose = true "XCTS" begin
-    _section("test_manufactured.jl")
-    include("test_manufactured.jl")
-    _section("test_hamiltonian.jl")
-    include("test_hamiltonian.jl")
     _section("test_horizon_bc.jl")
     include("test_horizon_bc.jl")
     _section("test_diagnostics.jl")

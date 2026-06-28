@@ -1,30 +1,17 @@
-# Newton iteration for a scalar variable-coefficient nonlinear elliptic problem on
-# a HexCGSEM discretization. Solves the weak residual
-#
-#     R(u)[i] = ∫ A^{kl}(x) ∂_k u ∂_l φ_i  +  ∫ s(x, u(x)) φ_i  =  0 ,
-#
-# subject to Dirichlet data `u[d] = dirichlet[d]`. The stiffness coefficient
-# `A = coef(x)` is iterate-independent, so the (variable-coefficient) stiffness
-# matrix is assembled ONCE; only the reaction term changes between Newton steps.
-#
-# Because the nonlinearity `s` is pointwise, the exact Jacobian is the fixed
-# stiffness plus a reaction matrix whose coefficient is `∂s/∂u` at the current
-# iterate. The Newton update solves the SPD-like reduced system with the
-# conditioning-insensitive sparse Cholesky `solve_dirichlet`, imposing the
+# Damped/globalized Newton engine for the coupled XCTS system. `_newton_core` is
+# agnostic to HOW the residual and Jacobian are built — it takes closures
+# `residual(u) -> Vector` and `jacobian(u) -> SparseMatrixCSC`, imposing the
 # HOMOGENEOUS Dirichlet condition `δu = 0` on the constrained DOFs (the iterate
-# already carries the exact Dirichlet values).
+# already carries the exact Dirichlet values). `solve_xcts` (coupled.jl) supplies
+# closures backed by PRECOMPUTED free-data caches (so the expensive conformal
+# Ricci/curvature is evaluated once, not every step) and injects the non-symmetric
+# linear solve (`solve_dirichlet_lu` / ILU-GMRES) and per-block positivity.
 #
-# The core `_newton_core` is agnostic to HOW the residual and Jacobian are built —
-# it takes closures. The `newton_solve` wrapper builds them from the (general,
-# physics-coefficient-as-a-function-of-x) assembly; XCTS's `solve_hamiltonian`
-# instead supplies closures backed by PRECOMPUTED free-data caches (so the
-# expensive conformal Ricci/curvature is evaluated once, not every step).
+# Globalization is either a backtracking line search (default) or a trust-region
+# Powell dogleg on the merit ½‖R‖² (robust for the stalling strong-field binary).
 
-using HexMeshes: Mesh
-using HexCGSEM: DofHandler, TensorQuadrature, assemble_stiffness, assemble_nonlinear_load,
-                assemble_nonlinear_reaction, solve_dirichlet
+using HexCGSEM: solve_dirichlet
 using LinearAlgebra: norm, dot, lu, transpose
-using SparseArrays: SparseMatrixCSC
 
 """
     NewtonResult{T}
@@ -72,8 +59,6 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
                       u0::AbstractVector{T}; tol::Real, rtol::Real = 1.0e-10, maxit::Integer,
                       posfloor::Union{Nothing, Real}, αmin::Real, verbose::Bool,
                       rstag::Real = 0, linsolve = nothing, admissible = nothing,
-                      ptc_mass = nothing, ptc_dt0::Real = 1.0, ptc_dtmax::Real = 1.0e12,
-                      ptc_maxreject::Integer = 50,
                       dogleg::Bool = false, tr_radius0::Real = -1.0, tr_radiusmax::Real = 1.0e6,
                       tr_min::Real = 1.0e-12, tr_maxshrink::Integer = 60, tr_eta::Real = 1.0e-4,
                       precond_solve = nothing) where {T}
@@ -98,56 +83,6 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
     history = T[rnorm]
     done(r) = r ≤ tol || r ≤ rtol * rnorm0
     verbose && @info "newton: initial" rnorm
-
-    # Pseudo-transient continuation (Ψtc, Kelley–Keyes SER-A): when `ptc_mass` (an
-    # n×n SPD scaling, e.g. the block mass matrix) is supplied, take regularized steps
-    #     (J(uᵏ) + (1/Δτₖ) ptc_mass) δ = −R(uᵏ),   uᵏ⁺¹ = uᵏ + δ ,
-    # with the pseudo-time tied to the residual reduction so far,
-    #     Δτₖ = Δτ₀ · ‖R₀‖/‖Rᵏ‖   (grows → pure Newton as ‖R‖ falls ⇒ quadratic tail).
-    # Steps are accepted UNCONDITIONALLY (a transient residual increase is Ψtc's
-    # escape mechanism — this is exactly what a backtracking line search forbids and
-    # why it collapses on the strong-field XCTS binary, M8); only an INADMISSIBLE
-    # step (ψ≤0 / Q≤0) or a catastrophic (>`rcap`×) blow-up is rejected, with Δτ
-    # halved for the retry. The lowest-residual iterate seen is returned (Ψtc may
-    # overshoot transiently before settling).
-    if ptc_mass !== nothing
-        dtmin = T(1.0e-10)
-        rcap = T(10)
-        ubest = copy(u)
-        rbest = rnorm
-        for k in 1:maxit
-            done(rnorm) && break
-            Δτ = clamp(T(ptc_dt0) * (rnorm0 / rnorm), dtmin, T(ptc_dtmax))
-            J = jacobian(u)
-            accepted = false
-            unew = u
-            Rnew = R
-            rnew = T(Inf)
-            for _ in 1:ptc_maxreject
-                Jτ = J + (one(T) / Δτ) * ptc_mass
-                δ = _lin(Jτ, -R)
-                unew = u + δ
-                if ok(unew)
-                    Rnew = residual(unew)
-                    rnew = rn(Rnew)
-                    rnew ≤ rcap * rnorm && (accepted = true; break)
-                end
-                Δτ /= 2                              # inadmissible / blow-up: shrink, retry
-            end
-            if !accepted
-                verbose && @info "ptc: no admissible step; stop" k rnorm Δτ
-                break
-            end
-            u, R, rnorm = unew, Rnew, rnew
-            push!(history, rnorm)
-            if rnorm < rbest
-                rbest = rnorm
-                copyto!(ubest, u)
-            end
-            verbose && @info "ptc: step" k Δτ rnorm
-        end
-        return NewtonResult{T}(ubest, done(rbest), length(history) - 1, rbest, history)
-    end
 
     # Trust-region Powell dogleg on the merit f(u)=½‖R(u)[free]‖². The reduced
     # free-DOF Jacobian `Jff = J[free,free]` is factorized once per iterate; the
@@ -256,33 +191,4 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
         end
     end
     return NewtonResult{T}(u, done(rnorm), maxit, rnorm, history)
-end
-
-"""
-    newton_solve(dof, mesh, tq, coef, source, dsource, dirichlet, u0;
-                 tol = sqrt(eps(T)), maxit = 50, posfloor = nothing,
-                 αmin = 1//1024, verbose = false) → NewtonResult
-
-Newton-solve the variable-coefficient nonlinear elliptic problem (see file header),
-building the residual/Jacobian from the general function-of-position assembly.
-
-* `coef(x::SVector{D,T}) -> SMatrix{D,D,T}` — symmetric stiffness coefficient `A(x)`.
-* `source(x::SVector{D,T}, u::T) -> T` — pointwise residual reaction `s(x,u)`.
-* `dsource(x::SVector{D,T}, u::T) -> T` — its derivative `∂s/∂u`.
-* `dirichlet::Dict{Int,T}` — constrained DOF values; `u0` must already carry them.
-* `posfloor` — if not `nothing`, keep every DOF `> posfloor` (e.g. `0` for the ψ⁻⁷ term).
-
-For an EXPENSIVE, iterate-independent `coef`/`source` (the XCTS free data), prefer a
-cached residual/Jacobian via [`_newton_core`] — see `solve_hamiltonian`.
-"""
-function newton_solve(dof::DofHandler{D}, mesh::Mesh{D}, tq::TensorQuadrature{D, T},
-                      coef, source, dsource, dirichlet::Dict{Int, T}, u0::AbstractVector{T};
-                      tol::Real = sqrt(eps(T)), maxit::Integer = 50,
-                      posfloor::Union{Nothing, Real} = nothing, αmin::Real = 1//1024,
-                      verbose::Bool = false) where {D, T}
-    K = assemble_stiffness(dof, mesh, tq; coef = coef)
-    residual(u) = K * u + assemble_nonlinear_load(dof, mesh, tq, u, source)
-    jacobian(u) = K + assemble_nonlinear_reaction(dof, mesh, tq, u, dsource)
-    return _newton_core(dof.ndofs, dirichlet, residual, jacobian, u0;
-                        tol = tol, maxit = maxit, posfloor = posfloor, αmin = αmin, verbose = verbose)
 end

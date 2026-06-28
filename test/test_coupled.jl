@@ -5,11 +5,10 @@
 #          background (Schwarzschild, Kerr a=0.6 — no spin ceiling) at accuracy
 #          comparable to / better than the order-2 Gridap reference.
 #
-# The default `solve_xcts` Jacobian is the pointwise-tangent (`method=:tangent`):
-# AD only the per-Gauss flux/source map (20→20), assemble via basis contractions,
-# direct LU. It is verified to match the matrix-free JVP to ~1e-15 and is ~20×
-# faster than the element-AD Jacobian (p=3: 17s vs 337s), so a p=2→3 convergence
-# sweep is affordable in CI.
+# `solve_xcts` uses the pointwise-tangent Jacobian (AD the per-Gauss flux/source map
+# 20→20, assemble via basis contractions). These single-BH validation solves use the
+# direct LU (`linear = :lu`), which reaches machine precision; the production binary
+# path uses ILU-GMRES.
 
 using Test
 using XCTS
@@ -71,19 +70,21 @@ end
     @test r4 < r2 / 5
     @test r4 < 5e-2
 
-    # The two tangent-Jacobian backends agree to roundoff. `:gemm` is auto-selected only
-    # at p≥6 (nl≥343), so exercise it explicitly at a CI-affordable p=3.
-    (mesh3, tq3, dof3, _, w3, Ji3, P3, U3) = _coupled_setup(m, 3, 1.5)
-    Js = XCTS.assemble_coupled_jacobian_tangent(U3, dof3, mesh3, tq3, w3, Ji3, P3; backend = :scalar)
-    Jg = XCTS.assemble_coupled_jacobian_tangent(U3, dof3, mesh3, tq3, w3, Ji3, P3; backend = :gemm)
-    @test size(Jg) == size(Js)
-    @test norm(Jg - Js) ≤ 1e-10 * norm(Js)
+    # The pointwise-tangent Jacobian matches a finite-difference directional derivative
+    # of the residual (validates the flux/source AD + basis-contraction assembly).
+    (mesh3, tq3, dof3, ndofs3, w3, Ji3, P3, U3) = _coupled_setup(m, 3, 1.5)
+    J = XCTS.assemble_coupled_jacobian_tangent(U3, dof3, mesh3, tq3, w3, Ji3, P3)
+    v = cos.(0.1 .* (1:(5ndofs3))); v ./= norm(v)
+    ε = 1e-6
+    R0 = assemble_coupled_residual(U3, dof3, mesh3, tq3, w3, Ji3, P3)
+    Rε = assemble_coupled_residual(U3 .+ ε .* v, dof3, mesh3, tq3, w3, Ji3, P3)
+    @test norm(J * v - (Rε .- R0) ./ ε) ≤ 1e-4 * norm((Rε .- R0) ./ ε)
 
     # V4: full coupled Newton, Schwarzschild — quadratic convergence and SPECTRAL
     # convergence of all three fields (p=2→3), past the ~2e-4 cap for ψ and Q.
     mS = SuperposedKerrSchild([(mass = 1.0,)])
-    s2 = solve_xcts(mS, make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet), 2)
-    s3 = solve_xcts(mS, make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet), 3)
+    s2 = solve_xcts(mS, make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet), 2; linear = :lu)
+    s3 = solve_xcts(mS, make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet), 3; linear = :lu)
     @test s2.result.converged && s3.result.converged
     @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8
     @test s3.relψ < s2.relψ / 3 && s3.relQ < s2.relQ / 3 && s3.relβ < s2.relβ   # spectral
@@ -91,7 +92,7 @@ end
 
     # V5: spinning Kerr a=0.6 (no spin ceiling) — converges, comparable accuracy.
     sk = solve_xcts(SuperposedKerrSchild([(mass = 1.0, spin = 0.6)]),
-                    make_shell_mesh(Float64, 1.2, Inf, 2; M_r = 2, inner_bc = :dirichlet), 2)
+                    make_shell_mesh(Float64, 1.2, Inf, 2; M_r = 2, inner_bc = :dirichlet), 2; linear = :lu)
     @test sk.result.converged
     @test sk.relψ < 5e-4
     @test sk.relQ < 2e-3

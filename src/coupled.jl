@@ -25,9 +25,9 @@
 using HexMeshes: Mesh, is_conforming
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, dof_coords,
                 boundary_dofs, assemble_mass, gauss_weights, gauss_jacobian_inv, precompute_gauss,
-                solve_dirichlet_lu, build_constraints, assemble_robin
+                solve_dirichlet_lu, build_constraints
 using StaticArrays: SVector, SMatrix, SArray
-using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, BLAS, Diagonal
+using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, Diagonal
 using SparseArrays: sparse, SparseMatrixCSC, blockdiag, findnz
 using ForwardDiff: ForwardDiff
 using Krylov: gmres
@@ -239,8 +239,7 @@ function assemble_coupled_residual(U::AbstractVector{TU}, dof::DofHandler{3}, me
     # scatter into the global vector. Splitting compute (the expensive Gauss loop,
     # parallel) from scatter (cheap O(nl·Ne) adds, serial) keeps the global residual
     # BIT-IDENTICAL to the serial assembly — the floating-point add order per DOF is
-    # unchanged — and therefore independent of the thread count. This residual also
-    # backs the matrix-free JVP (`_coupled_jvp`), so the JVP is parallelized too.
+    # unchanged — and therefore independent of the thread count.
     Reall = Matrix{TU}(undef, nb, mesh.Ne)
     @sync for (lo, hi) in _elem_chunks(mesh.Ne)
         Threads.@spawn begin
@@ -265,55 +264,6 @@ function assemble_coupled_residual(U::AbstractVector{TU}, dof::DofHandler{3}, me
         end
     end
     return R
-end
-
-"""
-    assemble_coupled_jacobian(U, dof, mesh, tq, w, Ji, P) → SparseMatrixCSC
-
-Coupled Jacobian at `U`, assembled by element-level ForwardDiff of the element
-residual (dense `(NF·nl)²` block per element, scattered through the block DOF map).
-Non-symmetric in general ⇒ solve with `solve_dirichlet_lu`.
-"""
-function assemble_coupled_jacobian(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
-                                   tq::TensorQuadrature{3}, w, Ji, P)
-    nl = tq.nl
-    ndofs = dof.ndofs
-    l2g = dof.local2global
-    nblk = NF * nl
-    cap = nblk * nblk * mesh.Ne
-    Ii = Vector{Int}(undef, cap)
-    Jj = Vector{Int}(undef, cap)
-    Vv = Vector{Float64}(undef, cap)
-    # Threaded like `assemble_coupled_jacobian_tangent`: disjoint per-element COO block
-    # at base offset (e-1)·nblk² ⇒ bit-identical regardless of thread count.
-    @sync for (lo, hi) in _elem_chunks(mesh.Ne)
-        Threads.@spawn begin
-            uloc = Vector{Float64}(undef, nblk)
-            @inbounds for e in lo:hi
-                for a in 1:nl
-                    g = l2g[a, e]
-                    for f in 1:NF
-                        uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
-                    end
-                end
-                wcol = view(w, :, e); Jicol = view(Ji, :, e); fdcol = view(P, :, e)
-                fres(u) = _coupled_element_residual!(zeros(eltype(u), nblk), u, tq, wcol, Jicol, fdcol)
-                Je = ForwardDiff.jacobian(fres, uloc)
-                pos = (e - 1) * nblk * nblk
-                for fj in 1:NF, b in 1:nl
-                    gcol = (fj - 1) * ndofs + l2g[b, e]
-                    jc = (fj - 1) * nl + b
-                    for fi in 1:NF, a in 1:nl
-                        pos += 1
-                        Ii[pos] = (fi - 1) * ndofs + l2g[a, e]
-                        Jj[pos] = gcol
-                        Vv[pos] = Je[(fi - 1) * nl + a, jc]
-                    end
-                end
-            end
-        end
-    end
-    return sparse(Ii, Jj, Vv, NF * ndofs, NF * ndofs)
 end
 
 # Packed 20-component state (ψ, ∇ψ, β, ∂β, Q, ∇Q) at a Gauss point from local DOFs.
@@ -365,90 +315,20 @@ end
     end
 end
 
-# --- BLAS-gemm tangent backend (the per-element block as Je = Σ_qf wq·E(qf)ᵀ·dG(qf)·I(qf)) ---
-# Flux/source map index ↔ (field, basis-channel). Channel 0 = value (basis V), 1/2/3 =
-# physical ∂₁/∂₂/∂₃ (bases G1/G2/G3). The INPUT (state) and OUTPUT sides share the same
-# four bases because the residual is ∫∇φ·Flux + φ·Source (flux ↔ gradient, source ↔ value).
-const _IN_FIELD  = (1, 1, 1, 1, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 5, 5, 5, 5)
-const _IN_CHAN   = (0, 1, 2, 3, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0, 1, 2, 3)
-const _OUT_FIELD = (1, 1, 1, 1, 5, 5, 5, 5, 2, 2, 2, 3, 3, 3, 4, 4, 4, 2, 3, 4)
-const _OUT_CHAN  = (1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 0, 0, 0)
-# nl above which the fat-gemm assembly overtakes the scalar contraction. In 3D
-# nl=(p+1)³, so nl≥343 ⇔ p≥6. Benchmarked 2026-06-22 (laptop 6-core + Symmetry 64-core):
-# p≤5 scalar wins, p=6 gemm ≈1.9× and the margin grows with p ⇒ `:auto` switches here.
-const _TANGENT_GEMM_NLMIN = 343
-
-# Physical gradient bases G1,G2,G3 (nq×nl) of element e (V = tq.V is element-independent).
-@inline function _grad_bases!(G1, G2, G3, e, tq, Ji)
-    B = tq.B
-    @inbounds for qf in 1:tq.nq
-        Jiq = Ji[qf, e]
-        for a in 1:tq.nl
-            g = transpose(Jiq) * SVector(B[1][qf, a], B[2][qf, a], B[3][qf, a])
-            G1[qf, a] = g[1]; G2[qf, a] = g[2]; G3[qf, a] = g[3]
-        end
-    end
-end
-
-# Trial injection I(qf) (20×nblk): state input k (field f, channel c) at trial node b.
-@inline function _fill_Iqf!(Iqf, qf, nl, Bs)
-    fill!(Iqf, 0.0)
-    @inbounds for k in 1:20
-        Bk = Bs[_IN_CHAN[k] + 1]; base = (_IN_FIELD[k] - 1) * nl
-        for b in 1:nl
-            Iqf[k, base + b] = Bk[qf, b]
-        end
-    end
-end
-
-# Test extraction E(qf)ᵀ (nblk×20) written into columns off+1..off+20 of `ET`.
-@inline function _fill_ETqf!(ET, qf, nl, Bs, off)
-    @inbounds for o in 1:20
-        Bo = Bs[_OUT_CHAN[o] + 1]; base = (_OUT_FIELD[o] - 1) * nl
-        col = off + o
-        for a in 1:nl
-            ET[base + a, col] = Bo[qf, a]
-        end
-    end
-end
-
 """
-    assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P; backend = :auto) → SparseMatrixCSC
+    assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P) → SparseMatrixCSC
 
 Coupled Jacobian by the POINTWISE TANGENT: at each Gauss point, ForwardDiff the
 small flux/source map `_fluxsource` (20→20) w.r.t. the state, then assemble the
 element block via basis contractions (the state depends linearly on the local DOFs
-through `V` and the physical basis gradients). Equivalent to
-[`assemble_coupled_jacobian`](@ref) but the AD is tiny (20 inputs, not 5nl) so it
-compiles in seconds and avoids re-evaluating the operators per directional
-derivative.
-
-`backend` selects the per-element contraction:
-* `:scalar` — the hand-written contraction loop (best for low/moderate `p`);
-* `:gemm` — recast the element block as one large BLAS matrix product per element
-  (`Je = Σ_qf wₖ·E(qf)ᵀ·dG(qf)·I(qf)`, stacked over quadrature so the gemm is fat),
-  which overtakes the scalar loop at high `p` (benchmarked ≈1.9× at p=6, growing —
-  the scalar loop's strided accumulation thrashes cache once the element block spills).
-  Trades memory: `O(nblk·nq)` scratch per thread.
-* `:auto` (default) — `:gemm` when `nl ≥ $(_TANGENT_GEMM_NLMIN)` (p≥6 in 3D), else
-  `:scalar`. No regression at low `p`.
-
-Both backends are element-parallel with a fixed per-element COO base offset, so the
-result is BIT-IDENTICAL regardless of thread count (and the two agree to roundoff).
+through `V` and the physical basis gradients). The AD is tiny (20 inputs, not 5nl)
+so it compiles in seconds and avoids re-evaluating the operators per directional
+derivative. Element-parallel over disjoint element chunks (per-chunk scratch
+uloc/Je/ga/δO) with a fixed per-element COO base offset, so the result is
+BIT-IDENTICAL regardless of thread count.
 """
 function assemble_coupled_jacobian_tangent(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
-                                           tq::TensorQuadrature{3}, w, Ji, P; backend::Symbol = :auto)
-    backend in (:auto, :scalar, :gemm) ||
-        throw(ArgumentError("backend must be :auto, :scalar or :gemm, got :$backend"))
-    use_gemm = backend === :gemm || (backend === :auto && tq.nl >= _TANGENT_GEMM_NLMIN)
-    return use_gemm ? _assemble_tangent_gemm(U, dof, mesh, tq, w, Ji, P) :
-           _assemble_tangent_scalar(U, dof, mesh, tq, w, Ji, P)
-end
-
-# Scalar contraction backend (per-element O(nq·nl²·NF) basis contraction). Threaded
-# over disjoint element chunks; per-chunk scratch (uloc/Je/ga/δO); no BLAS ⇒ no pinning.
-function _assemble_tangent_scalar(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
-                                  tq::TensorQuadrature{3}, w, Ji, P)
+                                           tq::TensorQuadrature{3}, w, Ji, P)
     nl = tq.nl
     ndofs = dof.ndofs
     l2g = dof.local2global
@@ -506,114 +386,6 @@ function _assemble_tangent_scalar(U::AbstractVector{Float64}, dof::DofHandler{3}
         end
     end
     return sparse(Ii, Jj, Vv, NF * ndofs, NF * ndofs)
-end
-
-# BLAS-gemm backend: per element form the trial injection I(qf) and test extraction
-# E(qf)ᵀ from the {V,G1,G2,G3} bases, stack δ(qf)=wₖ·dG(qf)·I(qf) over quadrature into
-# `Dbig` and the extractions into `ETbig`, then one fat gemm Je = ETbig·Dbig (contraction
-# dim 20·nq). Element-parallel with BLAS pinned to 1 (parallelism is over elements — far
-# better than BLAS-internal threads for these per-element gemms, benchmarked 2026-06-22).
-function _assemble_tangent_gemm(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
-                                tq::TensorQuadrature{3}, w, Ji, P)
-    nl = tq.nl
-    ndofs = dof.ndofs
-    l2g = dof.local2global
-    nblk = NF * nl
-    V = tq.V
-    B = tq.B
-    nq = tq.nq
-    Kdim = 20 * nq
-    cap = nblk * nblk * mesh.Ne
-    Ii = Vector{Int}(undef, cap)
-    Jj = Vector{Int}(undef, cap)
-    Vv = Vector{Float64}(undef, cap)
-    blas0 = BLAS.get_num_threads()
-    nchunks = max(1, min(mesh.Ne, Threads.nthreads()))
-    nchunks > 1 && BLAS.set_num_threads(1)
-    try
-        @sync for (lo, hi) in _elem_chunks(mesh.Ne)
-            Threads.@spawn begin
-                uloc = Vector{Float64}(undef, nblk)
-                Je = Matrix{Float64}(undef, nblk, nblk)
-                G1 = Matrix{Float64}(undef, nq, nl); G2 = similar(G1); G3 = similar(G1)
-                Iqf = Matrix{Float64}(undef, 20, nblk)
-                ETbig = Matrix{Float64}(undef, nblk, Kdim)
-                Dbig = Matrix{Float64}(undef, Kdim, nblk)
-                @inbounds for e in lo:hi
-                    for a in 1:nl
-                        g = l2g[a, e]
-                        for f in 1:NF
-                            uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
-                        end
-                    end
-                    _grad_bases!(G1, G2, G3, e, tq, Ji)
-                    Bs = (V, G1, G2, G3)
-                    fill!(ETbig, 0.0)
-                    for qf in 1:nq
-                        fd = P[qf, e]; Jiq = Ji[qf, e]
-                        s = _state_at(uloc, qf, nl, V, B, Jiq)
-                        dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK), s)
-                        _fill_Iqf!(Iqf, qf, nl, Bs)
-                        off = (qf - 1) * 20
-                        δview = view(Dbig, (off + 1):(off + 20), :)
-                        mul!(δview, dG, Iqf)
-                        δview .*= w[qf, e]
-                        _fill_ETqf!(ETbig, qf, nl, Bs, off)
-                    end
-                    mul!(Je, ETbig, Dbig)
-                    _scatter_tangent!(Ii, Jj, Vv, Je, e, nl, nblk, ndofs, l2g)
-                end
-            end
-        end
-    finally
-        nchunks > 1 && BLAS.set_num_threads(blas0)
-    end
-    return sparse(Ii, Jj, Vv, NF * ndofs, NF * ndofs)
-end
-
-# Matrix-free Jacobian–vector product J(U)·V by a single forward-AD directional
-# derivative of the residual: J·V = d/dε R(U + εV)|_{ε=0}, ONE Dual residual pass.
-# No Jacobian is assembled (avoids the O(nq·nl²) element-AD cost and its compile).
-function _coupled_jvp(U::AbstractVector{Float64}, V::AbstractVector{Float64},
-                      dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w, Ji, P)
-    return ForwardDiff.derivative(ε -> assemble_coupled_residual(U .+ ε .* V, dof, mesh, tq, w, Ji, P), 0.0)
-end
-
-"""
-    CoupledJacOp
-
-Matrix-free coupled Jacobian restricted to the free DOFs, for a Krylov (GMRES)
-Newton step. `mul!(y, op, x)` embeds `x` into the full space (zero on Dirichlet
-DOFs), applies the matrix-free JVP at the frozen iterate `op.U`, and restricts back
-to the free DOFs. Construct one per Newton iterate (cheap — just captures `U`).
-"""
-struct CoupledJacOp{M, T, W, J, PP}
-    U     :: Vector{Float64}
-    dof   :: DofHandler{3}
-    mesh  :: M
-    tq    :: T
-    w     :: W
-    Ji    :: J
-    P     :: PP
-    free  :: Vector{Int}
-    n     :: Int
-    vfull :: Vector{Float64}
-end
-
-Base.size(op::CoupledJacOp) = (length(op.free), length(op.free))
-Base.size(op::CoupledJacOp, d::Integer) = d <= 2 ? length(op.free) : 1
-Base.eltype(::CoupledJacOp) = Float64
-
-function LinearAlgebra.mul!(y_free::AbstractVector, op::CoupledJacOp, x_free::AbstractVector)
-    fill!(op.vfull, 0.0)
-    @inbounds for (i, g) in enumerate(op.free)
-        op.vfull[g] = x_free[i]
-    end
-    jv = _coupled_jvp(op.U, op.vfull, op.dof, op.mesh, op.tq, op.w, op.Ji, op.P)
-    @inbounds for (i, g) in enumerate(op.free)
-        y_free[i] = jv[g]
-    end
-    return y_free
 end
 
 # Exact background fields (ψ, βⁱ, Q=αψ) at a physical point, as a 5-tuple.
@@ -747,34 +519,30 @@ With `horizon_bc = true` the excision faces carry the Cook–Pfeiffer θ = 0
 apparent-horizon Robin condition on ψ instead of Dirichlet (β and Q stay Dirichlet
 to the background); the excision sphere should be horizon-fitted. The boundary
 geometry/`K` is the background's (consistent here: β,Q are pinned to it at the face),
-so the ψ-block boundary reaction adds cleanly to the assembled `:tangent`/`:lu`
-Jacobian. `horizon_centers` overrides the excision-sphere centres. Not supported
-with the matrix-free `method = :gmres`.
+so the ψ-block boundary reaction adds cleanly to the assembled Jacobian.
+`horizon_centers` overrides the excision-sphere centres.
 
-With `shift_bc = true` the excision β instead carries the Killing-horizon condition
-β^i = (Q/ψ³) s̃^i + Ω_r ξ^i, imposed by replacing the β rows of the residual/Jacobian
-with that (ψ,Q)-coupled constraint. The normal part (β⊥ = α) the Kerr-Schild horizon
-satisfies exactly, so a horizon-fitted non-spinning solve recovers the background.
-`spin_omega` (Ω_r) and `spin_axis` (â) set the tangential rigid rotation β∥ = Ω_r ξ,
-ξ^i = â × (x−c) — `spin_omega = 0` is non-spinning; `spin_omega ≠ 0` injects rotation.
-
-With `lapse_bc = :robin` the excision Q = αψ carries a linear Robin gauge condition
-γ̃^{ij}∂_iQ n̂_j + a Q = 0 (assembled once on the Q-block via `assemble_robin`) instead
-of Dirichlet. `lapse_robin_a = :background` (default) uses the coefficient the
-Kerr-Schild background satisfies, so a horizon-fitted solve recovers it; pass a `Real`
-or `a(x)` for a physical gauge (`a = 0` ⇒ the natural Neumann condition γ̃∇Q·n̂ = 0).
+With `shift_bc = true` the excision β carries the no-shear (Killing-horizon) condition
+β^i = (Q/ψ³) s̃^i + v∥^i, imposed by replacing the β rows of the residual/Jacobian with
+that (ψ,Q)-coupled constraint. The normal part (β⊥ = α) the Kerr-Schild horizon
+satisfies exactly, so a horizon-fitted non-rotating solve recovers the background. The
+shear-free tangential velocity is v∥ = Ω_spin (â × (x−c)) [intrinsic spin, `spin_omega`
+about `spin_axis`, per hole centre c] + Ω₀ (n̂₀ × (x−COM)) [orbital corotation,
+`orbital_omega` about `orbital_axis`, COM = `orbital_center` or the hole centroid].
+Both terms are field-independent ⇒ they enter only the residual. The lapse Q = αψ
+stays Dirichlet to the background at the excision (the gauge choice).
 """
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
                     horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
                     spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
-                    lapse_bc::Symbol = :dirichlet, lapse_robin_a = :background,
+                    orbital_omega::Real = 0.0, orbital_axis = SVector(0.0, 0.0, 1.0),
+                    orbital_center = nothing,
                     compactified::Bool = true, tol::Real = 1.0e-10, maxit::Integer = 50,
-                    verbose::Bool = false, method::Symbol = :tangent, init::Symbol = :flat,
-                    u0::Union{Nothing, AbstractVector} = nothing, tangent_backend::Symbol = :auto,
-                    globalization::Symbol = :linesearch, ptc_dt0::Real = 1.0, ptc_dtmax::Real = 1.0e12,
-                    gmres_rtol::Real = 1.0e-8, gmres_itmax::Integer = 2000, gmres_memory::Integer = 50,
-                    linear::Symbol = :lu, ilu_tau::Real = 0.01,
+                    verbose::Bool = false, init::Symbol = :flat,
+                    u0::Union{Nothing, AbstractVector} = nothing,
+                    globalization::Symbol = :linesearch,
+                    gmres_rtol::Real = 1.0e-8, linear::Symbol = :ilu_gmres, ilu_tau::Real = 0.01,
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
@@ -812,61 +580,44 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     # faces (background-K geometry; β,Q remain Dirichlet to that background). The
     # boundary load is added to the ψ rows of the residual; the reaction (ψ-only,
     # since K is background) is embedded into the (ψ,ψ) Jacobian block below.
-    (horizon_bc || shift_bc) && method === :gmres &&
-        throw(ArgumentError("horizon_bc/shift_bc need an assembled Jacobian; use method=:tangent or :lu"))
     hcache = horizon_bc ?
         (horizon_centers === nothing ?
             horizon_bc_cache(m, dof, mesh, refel, qr; tags = inner_tags) :
             horizon_bc_cache(m, dof, mesh, refel, qr; centers = horizon_centers, tags = inner_tags)) :
         nothing
 
-    # Killing-horizon shift BC (M3): replace the inner β Dirichlet with the full
-    # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + Ω_r ξ^i — normal part β⊥ = α = Q/ψ
-    # (s̃ = background conformal unit normal), tangential part β∥ = Ω_r ξ a rigid
-    # rotation about `spin_axis` (ξ^i = â × (x−c), the azimuthal Killing vector of the
-    # excision sphere). `spin_omega = 0` ⇒ non-spinning. The Kerr-Schild horizon
-    # satisfies the normal part exactly (β⊥ = α at r=2M), so a horizon-fitted
-    # non-spinning solve recovers the background; Ω_r ≠ 0 injects physical rotation.
-    # Imposed by replacing the β residual/Jacobian rows with the (ψ,Q-coupled)
-    # constraint; the Ω_r ξ term is field-independent so it enters only the residual.
+    # No-shear (Killing-horizon) shift BC: replace the inner β Dirichlet with the
+    # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + v∥^i — normal part β⊥ = α = Q/ψ
+    # (s̃ = background conformal unit normal); shear-free tangential part
+    #   v∥ = Ω_spin (â × (x−c))   [intrinsic spin, about each hole centre c]
+    #      + Ω₀ (n̂₀ × (x−COM))    [orbital corotation, about the binary COM]
+    # both rigid rotations of the round excision sphere (conformal Killing ⇒ no shear).
+    # The Kerr-Schild horizon satisfies β⊥ = α exactly (at r=2M), so a horizon-fitted
+    # non-rotating (Ω_spin=Ω₀=0) solve recovers the background. v∥ is field-independent,
+    # so the constraint enters only the residual (the Jacobian rows are the (ψ,Q)-coupled
+    # ∂/∂β,∂/∂Q,∂/∂ψ of β^i − (Q/ψ³)s̃^i; v∥ drops out). For an orbiting binary Ω₀ is the
+    # orbital angular velocity and COM the mass-weighted hole centroid (= origin here).
     shift_g = Int[]
     shift_s = SVector{3, Float64}[]
-    shift_xi = SVector{3, Float64}[]
+    shift_vtan = SVector{3, Float64}[]
     if shift_bc
         cs = horizon_centers === nothing ? _default_centers(m) :
              [SVector{3, Float64}(c) for c in horizon_centers]
-        â = SVector{3, Float64}(spin_axis)
-        â = â / sqrt(dot(â, â))                  # unit spin axis
+        â = SVector{3, Float64}(spin_axis); â = â / sqrt(dot(â, â))            # unit spin axis
+        n̂₀ = SVector{3, Float64}(orbital_axis); n̂₀ = n̂₀ / sqrt(dot(n̂₀, n̂₀))    # unit orbital axis
+        com = orbital_center === nothing ? sum(cs) / length(cs) : SVector{3, Float64}(orbital_center)
+        Ωs = Float64(spin_omega); Ω₀ = Float64(orbital_omega)
         for g in boundary_dofs(dof, mesh; tags = inner_tags)
             c = _nearest_center(coords[g], cs)
-            r = SVector{3, Float64}(coords[g][1] - c[1], coords[g][2] - c[2], coords[g][3] - c[3])
+            x = SVector{3, Float64}(coords[g][1], coords[g][2], coords[g][3])
+            rs = x - c                              # about the hole centre (spin)
+            ro = x - com                            # about the binary COM (orbit)
+            ξs = SVector(â[2] * rs[3] - â[3] * rs[2], â[3] * rs[1] - â[1] * rs[3], â[1] * rs[2] - â[2] * rs[1])
+            ξo = SVector(n̂₀[2] * ro[3] - n̂₀[3] * ro[2], n̂₀[3] * ro[1] - n̂₀[1] * ro[3], n̂₀[1] * ro[2] - n̂₀[2] * ro[1])
             push!(shift_g, g)
             push!(shift_s, _conformal_unit_normal(m, coords[g], c))
-            push!(shift_xi, SVector(â[2] * r[3] - â[3] * r[2],   # ξ = â × (x−c)
-                                    â[3] * r[1] - â[1] * r[3],
-                                    â[1] * r[2] - â[2] * r[1]))
+            push!(shift_vtan, Ωs * ξs + Ω₀ * ξo)
         end
-    end
-    Ωr = Float64(spin_omega)
-
-    # Lapse (Q=αψ) gauge BC (M4): replace the inner Q Dirichlet with a linear Robin
-    # γ̃^{ij}∂_iQ n̂_j + a Q = 0 on the excision (a free gauge choice). Assembled once on
-    # the Q-block via assemble_robin (it is LINEAR — `a`,`g` are field-independent).
-    # `lapse_robin_a = :background` uses the coefficient the Kerr-Schild background
-    # satisfies (⇒ recovers it, validating the machinery); pass a `Real`/`a(x)` for a
-    # physical gauge (e.g. `a = 0` ⇒ the natural Neumann condition γ̃∇Q·n̂ = 0).
-    lapse_bc in (:dirichlet, :robin) ||
-        throw(ArgumentError("lapse_bc must be :dirichlet or :robin, got :$lapse_bc"))
-    lapse_bc === :robin && method === :gmres &&
-        throw(ArgumentError("lapse_bc=:robin needs an assembled Jacobian; use method=:tangent or :lu"))
-    Klap = if lapse_bc === :robin
-        csL = horizon_centers === nothing ? _default_centers(m) :
-              [SVector{3, Float64}(c) for c in horizon_centers]
-        af = lapse_robin_a === :background ? (x -> lapse_robin_background_a(m, x, _nearest_center(x, csL))) :
-             lapse_robin_a isa Real ? (x -> Float64(lapse_robin_a)) : lapse_robin_a
-        first(assemble_robin(dof, mesh, refel, qr; tags = inner_tags, a = af, g = x -> 0.0))
-    else
-        nothing
     end
 
     function residual(U)
@@ -875,22 +626,19 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         if shift_bc
             @inbounds for (k, g) in enumerate(shift_g)
                 c = U[4 * ndofs + g] / U[g]^3        # Q/ψ³
-                s = shift_s[k]; ξ = shift_xi[k]
+                s = shift_s[k]; v = shift_vtan[k]
                 for i in 1:3
-                    R[i * ndofs + g] = U[i * ndofs + g] - c * s[i] - Ωr * ξ[i]
+                    R[i * ndofs + g] = U[i * ndofs + g] - c * s[i] - v[i]
                 end
             end
         end
-        lapse_bc === :robin &&
-            (@views R[(4 * ndofs + 1):(5 * ndofs)] .+= Klap * U[(4 * ndofs + 1):(5 * ndofs)])
         return R
     end
 
     dir = Dict{Int, Float64}()
-    # ψ (field 1) is free under the Robin BC; β (2,3,4) under the shift BC; Q (5) under
-    # the lapse Robin; the rest keep their Dirichlet-to-background at the excision.
-    innerfields = Tuple(f for f in 1:NF if !(horizon_bc && f == 1) &&
-                        !(shift_bc && 2 <= f <= 4) && !(lapse_bc === :robin && f == 5))
+    # ψ (field 1) is free under the horizon Robin BC; β (2,3,4) under the no-shear shift
+    # BC; the rest (incl. the lapse Q = field 5) keep Dirichlet-to-background at the excision.
+    innerfields = Tuple(f for f in 1:NF if !(horizon_bc && f == 1) && !(shift_bc && 2 <= f <= 4))
     for g in boundary_dofs(dof, mesh; tags = inner_tags)
         fields = _exact_fields(m, coords[g])
         for f in innerfields
@@ -935,46 +683,23 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     end
 
     n = NF * ndofs
-    isdir = falses(n)
-    for d in keys(dir)
-        isdir[d] = true
-    end
-    free = findall(!, isdir)
     zerodir = Dict{Int, Float64}(d => 0.0 for d in keys(dir))
 
-    # Linear solver for the assembled-Jacobian methods: `:lu` (direct UMFPACK, the
-    # original) or `:ilu_gmres` (ILU-preconditioned GMRES — ~10 resolution-independent
-    # iterations, avoids the O(N²) LU fill-in; the production-code approach). The latter
-    # also supplies dogleg's Newton step via `precond_solve` (operates on the free
-    # submatrix). `:gmres` (matrix-free JVP) is the legacy unpreconditioned path.
-    linear === :ilu_gmres && method === :gmres &&
-        throw(ArgumentError("linear=:ilu_gmres needs an assembled Jacobian; use method=:tangent or :lu"))
+    # Linear solver for the assembled (pointwise-tangent) Jacobian: `:ilu_gmres`
+    # (ILU-preconditioned GMRES — ~10 resolution-independent iterations, avoids the
+    # O(N²) direct-LU fill-in; the production default) or `:lu` (direct UMFPACK, for
+    # small single-BH validation where it reaches machine-precision residuals). The
+    # ILU path also supplies dogleg's Newton step via `precond_solve` (free submatrix).
+    linear in (:lu, :ilu_gmres) ||
+        throw(ArgumentError("linear must be :lu or :ilu_gmres, got :$linear"))
     precond_solve = (linear === :ilu_gmres) ?
         ((Aff, rhs) -> _ilu_gmres_free(Aff, rhs; rtol = gmres_rtol, τ = ilu_tau, verbose = verbose)) : nothing
     _full_lin(KJ, b, zd, nn) = linear === :ilu_gmres ?
         _solve_dirichlet_ilu_gmres(KJ, b, zd, nn; rtol = gmres_rtol, τ = ilu_tau, verbose = verbose) :
         solve_dirichlet_lu(KJ, b, zd, nn)
 
-    if method === :gmres                        # matrix-free JVP + GMRES (legacy; unpreconditioned)
-        jacobian = U -> CoupledJacOp(U, dof, mesh, tq, w, Ji, P, free, n, zeros(Float64, n))
-        linsolve = function (op, b)
-            xf, gstats = gmres(op, b[op.free]; rtol = gmres_rtol, itmax = gmres_itmax, memory = gmres_memory)
-            verbose && @info "gmres" niter = gstats.niter solved = gstats.solved
-            δ = zeros(Float64, n)
-            @inbounds for (i, g) in enumerate(op.free)
-                δ[g] = xf[i]
-            end
-            return δ
-        end
-    elseif method === :tangent                  # pointwise-tangent assembled Jacobian
-        jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P; backend = tangent_backend)
-        linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
-    elseif method === :lu                       # element-AD assembled Jacobian (reference)
-        jacobian = U -> assemble_coupled_jacobian(U, dof, mesh, tq, w, Ji, P)
-        linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
-    else
-        throw(ArgumentError("method must be :tangent, :lu or :gmres, got :$method"))
-    end
+    jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
+    linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
 
     # Add the ψ-block apparent-horizon boundary reaction to the assembled Jacobian,
     # consistent with the residual's boundary load (ψ-only — K is background geometry).
@@ -996,14 +721,6 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         jacobian = U -> (J = shift_jac(U); J - Dmask * J + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
     end
 
-    # Add the Q-block lapse Robin matrix to the assembled Jacobian (constant — the BC
-    # is linear, so it is built once and reused, matching the residual's Q-block term).
-    if lapse_bc === :robin
-        Klap_emb = _embed_block(Klap, n, 4 * ndofs)
-        lap_jac = jacobian
-        jacobian = U -> lap_jac(U) + Klap_emb
-    end
-
     # Keep ψ (block 1) and Q (block 5) positive; β may be negative.
     function admissible(U)
         @inbounds for g in 1:ndofs
@@ -1012,45 +729,25 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         return true
     end
 
-    # Globalization. `:linesearch` (default) = backtracking line search. `:ptc` =
-    # pseudo-transient continuation (block-mass-regularized step). `:dogleg` =
+    # Globalization. `:linesearch` (default) = backtracking line search. `:dogleg` =
     # trust-region Powell dogleg on ½‖R‖² — the robust method for the stalling
-    # strong-field binary (M8): when the full Newton step would increase the residual
-    # (where the line search collapses) it rotates toward steepest descent instead.
-    # `:ptc`/`:dogleg` need an ASSEMBLED Jacobian (not the matrix-free :gmres op).
+    # strong-field binary: when the full Newton step would increase the residual (where
+    # the line search collapses) it rotates toward steepest descent instead.
     Mmat = assemble_mass(dof, mesh, tq)
-    local ptc_mass, use_dogleg
-    if globalization === :ptc
-        method === :gmres &&
-            throw(ArgumentError("globalization=:ptc needs an assembled Jacobian; use method=:tangent or :lu"))
-        ptc_mass = blockdiag(Mmat, Mmat, Mmat, Mmat, Mmat)
-        use_dogleg = false
-    elseif globalization === :dogleg
-        method === :gmres &&
-            throw(ArgumentError("globalization=:dogleg needs an assembled Jacobian; use method=:tangent or :lu"))
-        ptc_mass = nothing
-        use_dogleg = true
-    elseif globalization === :linesearch
-        ptc_mass = nothing
-        use_dogleg = false
-    else
-        throw(ArgumentError("globalization must be :linesearch, :ptc or :dogleg, got :$globalization"))
-    end
+    globalization in (:linesearch, :dogleg) ||
+        throw(ArgumentError("globalization must be :linesearch or :dogleg, got :$globalization"))
+    use_dogleg = globalization === :dogleg
 
     if Cmat === nothing
         res = _newton_core(n, dir, residual, jacobian, U0;
                            tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
                            verbose = verbose, linsolve = linsolve, admissible = admissible,
-                           ptc_mass = ptc_mass, ptc_dt0 = ptc_dt0, ptc_dtmax = ptc_dtmax,
                            dogleg = use_dogleg, precond_solve = precond_solve)
     else
         # Mortar reduction: run Newton in the INDEPENDENT coupled space (NF·n_indep),
         # reusing the full-space `residual`/`jacobian` assemblers wrapped by the
         # per-field constraint. Reduced residual = Ccplᵀ·R(Ccpl·Uw); reduced Jacobian
-        # = Ccplᵀ·J·Ccpl (still non-symmetric ⇒ UMFPACK LU). Direct (assembled) only;
-        # matrix-free :gmres mortar is Phase 5.
-        method === :gmres &&
-            throw(ArgumentError("mortar + matrix-free :gmres is not yet supported; use method=:tangent or :lu"))
+        # = Ccplᵀ·J·Ccpl (still non-symmetric ⇒ ILU-GMRES or UMFPACK LU on the free DOFs).
         nind = length(indepv)
         nw = NF * nind
         Ct = transpose(Cmat)
@@ -1087,12 +784,9 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             end
             return true
         end
-        Mred = sparse(Ct * Mmat * Cmat)
-        ptc_mass_w = ptc_mass === nothing ? nothing : blockdiag(Mred, Mred, Mred, Mred, Mred)
         res_w = _newton_core(nw, dir_w, residual_w, jacobian_w, U0_w;
                              tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
                              verbose = verbose, linsolve = linsolve_w, admissible = admissible_w,
-                             ptc_mass = ptc_mass_w, ptc_dt0 = ptc_dt0, ptc_dtmax = ptc_dtmax,
                              dogleg = use_dogleg, precond_solve = precond_solve)
         Uf = zeros(Float64, n)
         _lift_fields!(Uf, res_w.u, Cmat, ndofs, nind)

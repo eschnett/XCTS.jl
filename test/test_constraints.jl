@@ -65,7 +65,7 @@ end
             @test ce.L2_H < 1e-8
             @test ce.Linf_H < 1e-6
             @test ce.L2_M < 1e-8
-            sol = solve_xcts(m, mesh, p; init = :seed)
+            sol = solve_xcts(m, mesh, p; init = :seed, linear = :lu)
             cs = constraint_norms(m, mesh, refel; source = :solved, U = sol.U, dof = sol.dof)
             @test isfinite(ca.L2_H) && ca.L2_H > 0
             @test isfinite(cs.L2_H) && cs.L2_H > 0

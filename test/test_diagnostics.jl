@@ -57,7 +57,7 @@ end
     m = SuperposedKerrSchild([(mass = 1.0,)])
     p = 4
     mesh = make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet)
-    sol = solve_xcts(m, mesh, p; init = :seed)
+    sol = solve_xcts(m, mesh, p; init = :seed, linear = :lu)
     refel = ReferenceElement(Float64, p)
 
     # point-wise reconstruction matches the background to the solve accuracy

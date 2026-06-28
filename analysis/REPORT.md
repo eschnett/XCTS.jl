@@ -5,8 +5,18 @@
 constraint evaluation, and horizon masses & spins (via `KorzynskiSpin`).*
 
 This report addresses five questions. Where it quotes numbers from cluster runs, the
-runs are the mortar-mesh + ILU-GMRES mass-continuation campaign on Symmetry
-(`analysis/analyze_binary_mortar.jl`); local validation numbers are from a laptop.
+runs are the mortar-mesh + ILU-GMRES mass-continuation campaign on Symmetry; local
+validation numbers are from a laptop.
+
+> **Status (post-cleanup).** This report documents the exploratory campaign that led to
+> the current supported configuration — mortar mesh + SpEC free data + isolated-horizon
+> excision BCs + ILU-GMRES (see [`../GOAL.md`](../GOAL.md)). Several binary numbers below
+> come from the earlier *mass*-continuation runs; the cleaned package instead approaches
+> the close binary by *separation* continuation (`../continuation_separation.jl`). The
+> physics conclusions carry over — spectral single-BH convergence, the seed-quality
+> compactness ceiling, the ADM/Penrose validity gate, and KorzyńskiSpin's capabilities —
+> but the specific binary tables are **pending re-validation against the cleaned package
+> on Symmetry**.
 
 ---
 
@@ -404,19 +414,20 @@ adequate angular resolution (lmax). It does **not** compute mass (by design).
 
 ---
 
-## Reproduce
+## Reproduce (cleaned package)
 
-- Constraint module + tests: `julia --project=. -e 'using Pkg; Pkg.test()'`
-  (`test/test_constraints.jl`, incl. the Ricci-vs-`SpatialRicciScalar` gate).
-- Exact free-data constraint sweep vs mass: `julia --project=. analysis/freedata_constraint_sweep.jl`.
-- Cross-config convergence + constraint audit: `julia --project=. analysis/constraint_audit.jl`
-  (output saved in `analysis/results_audit.txt`).
+- Unit suite — single-BH machine-precision solves, isolated-horizon BCs on conforming and
+  mortar meshes, independent constraint/ADM diagnostics (incl. the
+  Ricci-vs-`SpatialRicciScalar` gate), and a binary setup smoke:
+  `julia --project=. -e 'using Pkg; Pkg.test()'`.
+- Single-BH spectral convergence: `julia --project=. examples/solve_single_bh.jl`.
+- One binary solve + independent constraints + ADM mass/spin + per-hole horizon mass/spin:
+  `julia --project=. examples/solve_binary_bh.jl` (large — run on Symmetry).
 - ADM mass/spin at i⁰: `adm_quantities(m[, U, dof, mesh, refel]; R)` (`src/adm.jl`).
 - Physical-validity (Penrose) gate on a checkpoint:
-  `julia --project=. analysis/penrose_check.jl <checkpoint.jls>`.
-- KorzynskiSpin capabilities: `julia --project=. analysis/korzynski_capabilities.jl`
-  (raw output in `analysis/results_korzynski_capabilities.txt`); its own suite:
-  `julia --project=../KorzynskiSpin.jl -e 'using Pkg; Pkg.test()'` (60/60).
-- Binary campaign on Symmetry (resume-aware): sync with `copy-to-symmetry.sh`, then
-  `XCTS_PART=amdq XCTS_TIME=1-00:00:00 setsid bash -lc "bash analysis/launch_analyze.sh p4l > analysis/p4l.log 2>&1" </dev/null >/dev/null 2>&1 &`.
-  Constraints + horizon diagnostics + `U` checkpoints land in `analysis/out/`.
+  `julia --project=. analysis/penrose_check.jl <checkpoint.jls>` (writing `U` checkpoints to
+  disk from the continuation driver is a small TODO if the solved fields are wanted).
+- KorzynskiSpin's own suite: `julia --project=../KorzynskiSpin.jl -e 'using Pkg; Pkg.test()'` (60/60).
+- Close common-horizon binary on Symmetry (separation continuation): sync with
+  `bash copy-to-symmetry.sh`, then
+  `XCTS_PART=amdq XCTS_TIME=1-00:00:00 setsid bash -lc "bash launch.sh cont 4 > cont.log 2>&1" </dev/null &`.
