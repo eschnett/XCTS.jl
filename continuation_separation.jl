@@ -55,6 +55,7 @@ stepfloor = getf("XCTS_STEPFLOOR", 0.05)
 linear  = Symbol(get(ENV, "XCTS_LINEAR", "ilu_gmres"))
 
 @assert dtarget > 2R1 "need d > 2·R1 (excisions must not overlap): dtarget=$dtarget, 2R1=$(2R1)"
+refel = ReferenceElement(Float64, p)
 makemesh(d) = make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, Mnear; A = 2d, M_f = Mfar,
                                              M_h = Mh, M_i = Mi, M_s = Ms,
                                              inner_bc = :dirichlet, outer_bc = :dirichlet)
@@ -98,16 +99,30 @@ function trysolve(d, U0)
     end
 end
 
-# Common-horizon probe on the seed (the solved ψ moves only modestly; the seed horizon is
-# the leading indicator of whether the excisions have merged into a common MOTS).
-function report_common_horizon(d)
-    m = mk(d)
-    ch = apparent_horizon(m; origin = SVector(0.0, 0.0, 0.0), lmax = 16, r_guess = max(0.6d, 1.0), maxiters = 800)
-    if ch.success && sqrt(ch.area / (4π)) > 1.2 * (d / 2)
-        @printf("   seed COMMON horizon @ d=%.3f: areal r=%.3f  M_irr=%.3f\n",
-                d, sqrt(ch.area / (4π)), sqrt(ch.area / (16π)))
-    else
-        @printf("   seed: no common horizon yet @ d=%.3f (two individual excisions)\n", d)
+# Physical validity of the SOLVED data at separation d: ADM mass/spin at i⁰, the common
+# apparent horizon (the excisions are horizon-fitted, so each individual horizon sits ON
+# its excision; the common MOTS, once it forms, is the in-domain observable), and the
+# Penrose check M_ADM ≥ √(A_outer/16π).
+function report_validity(d, U)
+    try
+        m = mk(d); mesh = makemesh(d); dof = DofHandler(mesh, p)
+        adm = adm_quantities(m, U, dof, mesh, refel; R = 20.0)
+        @printf("   M_ADM=%.4f  J_ADM=(%.2e, %.2e, %.2e)\n", adm.M_ADM, adm.J_ADM[1], adm.J_ADM[2], adm.J_ADM[3])
+        ch = try
+            horizon_quantities(m, U, dof, mesh, refel; origin = SVector(0.0, 0.0, 0.0),
+                               lmax = 10, r_guess = max(0.7d, 1.2), maxiters = 400)
+        catch
+            (; success = false)
+        end
+        if ch.success && sqrt(ch.area / (4π)) > 1.1 * (d / 2)
+            bound = sqrt(ch.area / (16π))
+            @printf("   common horizon (solved): M_irr=%.4f  spin=%.2e  Penrose: M_ADM %s √(A/16π)=%.4f\n",
+                    ch.irreducible_mass, ch.spin, adm.M_ADM ≥ bound ? "≥" : "<", bound)
+        else
+            @printf("   no common horizon on solved data @ d=%.3f (individual horizons at the excision)\n", d)
+        end
+    catch
+        @printf("   (validity diagnostics unavailable @ d=%.3f)\n", d)
     end
     flush(stdout)
 end
@@ -127,7 +142,7 @@ if !accepted(sol)
     flush(stdout); exit(0)
 end
 d = d0; U = sol.U; bestd = d0
-report_common_horizon(d)
+report_validity(d, U)
 
 # Descend in d, warm-started (u0 = U_prev; A=2d ⇒ identical DOF layout), adaptive step.
 step = step0
@@ -140,7 +155,7 @@ while d > dtarget
     if accepted(sol)
         d = dnext; U = sol.U; bestd = d
         step = min(step * 1.5, 2 * step0)
-        report_common_horizon(d)
+        report_validity(d, U)
     else
         step /= 2
         if step < stepfloor

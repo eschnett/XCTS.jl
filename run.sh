@@ -9,6 +9,7 @@
 export JULIA_DEPOT_PATH=/home/eschnetter/claude/depot
 export JULIA_EXCLUSIVE=1
 export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-64}
+export PATH="$HOME/.juliaup/bin:$PATH"          # ensure the juliaup julia is found under srun
 cd /home/eschnetter/claude/jl/XCTS
 
 echo "=== precompile (compute node) $(date) ==="
