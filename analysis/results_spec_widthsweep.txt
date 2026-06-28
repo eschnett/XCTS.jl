@@ -1,0 +1,15 @@
+SpEC vs 3+1 width sweep at M=0.325 (mortar p=2). Penrose bound uses two indiv horizons.
+
+kind   width  conv    ‖R‖       M_ADM     √(2A/16π) valid?
+3+1    Inf    false   1.4e-01   0.8358    0.7416    valid,stalled
+SpEC   Inf    false   1.7e-01   0.8583    0.7352    valid,stalled
+3+1    3.0    false   1.1e-01   0.9238    0.7176    valid,stalled
+SpEC   3.0    false   1.1e-01   0.7305    0.6042    valid,stalled
+3+1    2.0    false   8.6e-02   0.5348    0.5159    valid,stalled
+SpEC   2.0    false   5.3e-02   0.6001    0.4867    valid,stalled
+3+1    1.5    false   3.1e-02   0.4621    0.3482    valid,stalled
+SpEC   1.5    true    1.3e-08   0.4577    0.3580    VALID+CONV
+3+1    1.0    true    1.2e-08   0.2258    0.3254    violated
+SpEC   1.0    true    1.4e-08   0.2658    0.3254    violated
+DONE
+EXIT=0

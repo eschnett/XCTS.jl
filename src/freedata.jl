@@ -127,6 +127,45 @@ function shift(m::SpacetimeMetrics.AbstractMetric, xs)
     return SVector{3}(β[1], β[2], β[3])
 end
 
+# ---- SpEC-style conformal-data superposition (Lovelace–Owen–Pfeiffer–Chu 2008) ----
+#
+# Same conformal metric γ̃ as `SuperposedKerrSchild` — both superpose the spatial metric
+# (their Eq. 45) — but the mean curvature is the DIRECT superposition `K = Σₐ wₐ Kₐ`
+# (their Eq. 46) rather than the trace of the reassembled 4-metric's extrinsic curvature.
+# The two agree for a single hole and diverge only for overlapping holes; keeping K
+# consistent with the conformal data avoids the asymptotic-mass deficit (Penrose
+# violation) that the 3+1-ADM reassembly produces under attenuation. Thin wrapper:
+# `metric` (hence spatial_metric, conformal_metric, conformal_factor, shift, lapse, and
+# the excision BC/seed) delegates to the base; only `mean_curvature` is overridden, and
+# ∇K, Γ̃, R̃, W̃ and all diagnostics follow automatically.
+struct SuperposedKerrSchildSpEC{S <: SuperposedKerrSchild} <: SpacetimeMetrics.AbstractMetric
+    base :: S
+end
+
+"Convenience constructor: `holes` as in [`SuperposedKerrSchild`](@ref)."
+SuperposedKerrSchildSpEC(holes::AbstractVector{<:NamedTuple}) = SuperposedKerrSchildSpEC(SuperposedKerrSchild(holes))
+
+SpacetimeMetrics.metric(m::SuperposedKerrSchildSpEC, x::AbstractVector) = SpacetimeMetrics.metric(m.base, x)
+
+# Σₐ wₐ Kₐ with Kₐ = tr(γₐ⁻¹ Kₐ_ij) the isolated hole's mean curvature, wₐ = exp(−|x−cₐ|²/ℓₐ²).
+# Type-stable recursion over the heterogeneous component tuple (mirrors `_superpose31`).
+@inline _superpose_K(::Tuple{}, centers, widths, i, xs, x, K) = K
+@inline function _superpose_K(comps::Tuple, centers, widths, i, xs, x, K)
+    h = first(comps)
+    w = exp(-sum(abs2, xs - centers[i]) / widths[i]^2)              # width = Inf ⇒ w = 1
+    γa = SpacetimeMetrics.adm_decompose(h, x)[3]
+    Ka = tr(inv(γa) * SpacetimeMetrics.ExtrinsicCurvature(h, x))
+    return _superpose_K(Base.tail(comps), centers, widths, i + 1, xs, x, K + w * Ka)
+end
+
+"SpEC mean curvature `K = Σₐ wₐ Kₐ` (direct superposition of each hole's mean curvature)."
+function mean_curvature(m::SuperposedKerrSchildSpEC, xs)
+    T = eltype(xs)
+    xs3 = SVector{3, T}(xs[1], xs[2], xs[3])
+    b = m.base
+    return _superpose_K(b.components, b.centers, b.widths, 1, xs3, _slice_point(xs3), zero(T))
+end
+
 """
     adm_fields(m, xs) -> (; γ, ∂γ, K)
 

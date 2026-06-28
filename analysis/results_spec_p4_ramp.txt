@@ -1,0 +1,35 @@
+   d=1.500 (centres ±0.750), R1=0.500, width=1.5, a=0.00, ADM R=20, free-data=SpEC(γ̃,K direct)
+  converged=false iters=4  ‖R‖ 6.440e-02→1.425e-08  rel ψ=2.23e-04 β=2.02e+00 Q=5.05e-04  (315s)
+   constraints  free-data: L2_H=4.941e-02 Linf_H=1.122e+00 L2_M=3.837e-03 | solved: L2_H=7.824e-03 Linf_H=5.362e-01 L2_M=4.160e-03 (skip 216 elt)
+   ADM   M_ADM=0.0967  J_ADM=(0.0, 0.0, 0.0)  (R=20,40)
+step 2: M 0.100 → 0.150  (ΔM=0.05, warm) ...
+  converged=false iters=4  ‖R‖ 3.863e-01→1.269e-08  rel ψ=3.60e-04 β=2.18e+00 Q=7.59e-04  (284s)
+   constraints  free-data: L2_H=7.450e-02 Linf_H=1.840e+00 L2_M=6.145e-03 | solved: L2_H=1.179e-02 Linf_H=9.191e-01 L2_M=7.647e-03 (skip 216 elt)
+   ADM   M_ADM=0.1561  J_ADM=(-0.0, 0.0, -0.0)  (R=20,40)
+step 3: M 0.150 → 0.225  (ΔM=0.075, warm) ...
+  converged=false iters=4  ‖R‖ 5.136e-01→1.100e-08  rel ψ=6.04e-04 β=2.44e+00 Q=1.15e-03  (290s)
+   constraints  free-data: L2_H=1.144e-01 Linf_H=3.055e+00 L2_M=1.104e-02 | solved: L2_H=2.091e-02 Linf_H=1.785e+00 L2_M=1.955e-02 (skip 216 elt)
+   ADM   M_ADM=0.2618  J_ADM=(-0.0, 0.0, 0.0)  (R=20,40)
+step 4: M 0.225 → 0.325  (ΔM=0.1, warm) ...
+  converged=false iters=5  ‖R‖ 6.121e-01→1.307e-08  rel ψ=1.04e-03 β=2.87e+00 Q=1.74e-03  (349s)
+   constraints  free-data: L2_H=1.733e-01 Linf_H=4.923e+00 L2_M=2.021e-02 | solved: L2_H=4.659e-02 Linf_H=6.176e+00 L2_M=9.710e-02 (skip 216 elt)
+   horizon hole+    area=3.4161  M_irr=0.2607  M_Christ=0.4940  spin J=2.188e-01  axis=(1.0, 0.0, 0.0)
+   ADM   M_ADM=0.4497  J_ADM=(0.0, -0.0, 0.0)  (R=20,40)
+step 5: M 0.325 → 0.425  (ΔM=0.1, warm) ...
+  converged=false iters=20  ‖R‖ 5.903e-01→1.023e-01  rel ψ=1.57e-03 β=3.42e+00 Q=2.34e-03  (1358s)
+step 6: M 0.325 → 0.375  (ΔM=0.05, warm) ...
+  converged=false iters=20  ‖R‖ 3.021e-01→4.558e-02  rel ψ=1.33e-03 β=3.16e+00 Q=2.06e-03  (1337s)
+step 7: M 0.325 → 0.350  (ΔM=0.025, warm) ...
+  converged=false iters=4  ‖R‖ 1.530e-01→1.141e-08  rel ψ=1.19e-03 β=3.02e+00 Q=1.91e-03  (305s)
+   constraints  free-data: L2_H=1.892e-01 Linf_H=5.438e+00 L2_M=2.292e-02 | solved: L2_H=1.081e-01 Linf_H=4.974e+01 L2_M=2.173e-01 (skip 216 elt)
+   horizon hole+    area=4.3315  M_irr=0.2936  M_Christ=0.2936  spin J=2.352e-06  axis=(-0.0, -0.0, -1.0)
+   ADM   M_ADM=0.5151  J_ADM=(-0.0, 0.0, 0.0)  (R=20,40)
+step 8: M 0.350 → 0.388  (ΔM=0.0375, warm) ...
+  converged=false iters=20  ‖R‖ 2.352e-01→6.202e-02  rel ψ=1.38e-03 β=3.20e+00 Q=2.13e-03  (1322s)
+step 9: M 0.350 → 0.369  (ΔM=0.01875, warm) ...
+  converged=false iters=20  ‖R‖ 1.187e-01→2.756e-02  rel ψ=1.31e-03 β=3.13e+00 Q=2.04e-03  (1346s)
+FLOOR: cannot advance past M=0.350 to ‖R‖≤1.0e-04 (best floor ‖R‖≈2.76e-02).
+   constraints  free-data: L2_H=2.015e-01 Linf_H=5.839e+00 L2_M=2.505e-02 | solved: L2_H=1.647e-01 Linf_H=4.528e+01 L2_M=3.116e-01 (skip 216 elt)
+   horizon hole+    FAILED: ErrorException("Ricci flow step size underflow at iteration 7437")
+   ADM   M_ADM=0.5661  J_ADM=(-0.0, -0.0, 0.0)  (R=20,40)
+=== DONE: largest converged M=0.350 (≤ accept=1.0e-04); checkpoints in /home/eschnetter/claude/jl/XCTS/analysis/out ===

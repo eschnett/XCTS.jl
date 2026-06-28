@@ -1,0 +1,11 @@
+Convergence + independent-constraint audit  (p=2, ILU-GMRES)
+
+1. single hole (M=1)           Ne=72    conv=true  iters= 3  ‖R‖→2.98e-09 | free L2_H=1.31e-16  solved L2_H=7.57e-02  (r≤6)
+2. well-separated d=8 w=Inf    Ne=408   conv=false iters=25  ‖R‖→1.47e-01 | free L2_H=4.27e-02  solved L2_H=1.79e-01  (r≤7)
+3. close d=3 w=1.5 (atten)     Ne=824   conv=true  iters= 5  ‖R‖→9.66e-09 | free L2_H=3.19e-01  solved L2_H=5.29e-01  (r≤4)
+4. close d=3 w=Inf (full)      Ne=824   conv=false iters=25  ‖R‖→7.74e-01 | free L2_H=4.67e-01  solved L2_H=2.89e+00  (r≤4)
+
+Summary: convergence tracks field strength near the holes; the exact free-data
+constraint violation rises from single → well-separated → attenuated → full-strength.
+DONE
+AUDIT3_EXIT=0

@@ -36,9 +36,11 @@ include("horizon_bc.jl")
 include("hamiltonian.jl")
 include("diagnostics.jl")
 include("coupled.jl")
+include("constraints.jl")
+include("adm.jl")
 
 export newton_solve, NewtonResult
-export SuperposedKerrSchild, ConformalSlice
+export SuperposedKerrSchild, SuperposedKerrSchildSpEC, ConformalSlice
 export spatial_metric, extrinsic_curvature, mean_curvature, lapse, shift, adm_fields
 export conformal_factor, inverse_conformal_metric, conformal_metric, conformal_christoffel
 export conformal_ricci_scalar, conformal_AA, conformal_hamiltonian_residual
@@ -46,5 +48,8 @@ export solve_hamiltonian
 export horizon_bc_cache, horizon_bc_load, horizon_bc_reaction, horizon_bc_residual, lapse_robin_background_a
 export apparent_horizon, horizon_quantities
 export solve_xcts, assemble_coupled_residual, assemble_coupled_jacobian, assemble_coupled_jacobian_tangent
+export christoffel_from_fields, ricci_from_fields, hamiltonian_from_fields, momentum_from_fields
+export hamiltonian_constraint, momentum_constraint, constraint_norms, constraint_norms_exact
+export adm_quantities
 
 end # module XCTS

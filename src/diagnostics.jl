@@ -49,7 +49,16 @@ and spin parameter `a`: `area = 8π M r₊` (`r₊ = M + √(M²−a²)`),
 """
 horizon_quantities(m::SpacetimeMetrics.AbstractMetric; kwargs...) = horizon_quantities(m, apparent_horizon(m; kwargs...))
 
+# When the horizon finder did not converge there is no real horizon to measure.
+# Return the failure shape WITHOUT running KorzynskiSpin's Ricci-flow uniformization
+# on the (garbage) surface — on a non-horizon it iterates to step-size underflow
+# (thousands of steps, ~30-60s) before throwing. Matches the success NamedTuple's
+# fields and element types so the result is type-stable across both branches.
+_no_horizon() = (; success = false, area = NaN, irreducible_mass = NaN, spin = NaN,
+                 christodoulou_mass = NaN, spin_axis = SVector(NaN, NaN, NaN))
+
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor)
+    hor.success || return _no_horizon()
     res = horizon_spin(hor, x -> spatial_metric(m, x), x -> extrinsic_curvature(m, x))
     Mirr = sqrt(res.area / (16π))
     J = res.J
@@ -132,6 +141,7 @@ Horizon area / irreducible & Christodoulou mass / Korzyński spin of the SOLVED 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
                             mesh::Mesh{3}, refel::ReferenceElement; kwargs...)
     hor = apparent_horizon(m, U, dof, mesh, refel; kwargs...)
+    hor.success || return _no_horizon()
     res = horizon_spin(hor, x -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
                        x -> _solved_geometry(m, U, dof, mesh, refel, x)[3])
     Mirr = sqrt(res.area / (16π))

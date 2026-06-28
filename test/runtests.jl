@@ -19,4 +19,6 @@ end
     include("test_coupled.jl")
     _section("test_binary.jl")
     include("test_binary.jl")
+    _section("test_constraints.jl")
+    include("test_constraints.jl")
 end

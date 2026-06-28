@@ -37,6 +37,16 @@ using StaticArrays: SVector
     @test isapprox(q.christodoulou_mass, M; rtol = 1e-3)
     @test isapprox(q.spin, M * a; rtol = 1e-3)
     @test isapprox(abs.(q.spin_axis), SVector(0.0, 0.0, 1.0); atol = 1e-2)
+
+    # (c) when the finder does not converge there is no real horizon: report
+    # success=false with NaN fields WITHOUT running the Korzyński Ricci flow on a
+    # garbage surface (which would iterate to underflow and throw). A tiny r_guess
+    # with few iterations fails to find the Kerr horizon at r₊ ≈ 1.8.
+    qf = horizon_quantities(sks; r_guess = 0.05, lmax = 8, maxiters = 5)
+    @test !qf.success
+    @test isnan(qf.area)
+    @test isnan(qf.christodoulou_mass)
+    @test isnan(qf.spin)
 end
 
 @testset "diagnostics on solved data" begin

@@ -1,0 +1,38 @@
+=== analyze_binary_mortar  preset=p2 p=2  threads=64  (resume-aware) Sat Jun 27 05:17:18 PM EDT 2026 ===
+ANALYSIS: binary SKS on the MORTAR two-ball mesh, compactified to i⁰
+   d=1.500 (centres ±0.750), R1=0.500, width=Inf, a=0.00
+   M: 0.100 → 0.500   mesh: M(near)=4 M_f=2 M_h=1 M_i=1 M_s=2  Ne=1840  conforming=false
+   p=2  ndofs/field=16271  n_indep/field=15671  reduced DOFs=78355  method=tangent glob=dogleg linear=ilu_gmres
+anchor: M=0.100  cold :seed ...
+  converged=false iters=3  ‖R‖ 7.251e-02→6.845e-09  rel ψ=1.29e-05 β=1.63e-03 Q=3.68e-05  (60s)
+   constraints  free-data: L2_H=1.573e-02 Linf_H=3.888e+00 L2_M=9.858e-03 | solved: L2_H=1.566e-02 Linf_H=4.127e+00 L2_M=1.016e-02 (skip 384 elt)
+   horizon common   skipped (M=0.100: no horizon in domain yet)
+   horizon hole+    skipped (M=0.100: no horizon in domain yet)
+step 2: M 0.100 → 0.150  (ΔM=0.05, warm) ...
+  converged=false iters=4  ‖R‖ 6.735e-01→1.206e-08  rel ψ=4.10e-05 β=3.23e-03 Q=7.90e-05  (34s)
+   constraints  free-data: L2_H=2.099e-02 Linf_H=4.911e+00 L2_M=1.365e-02 | solved: L2_H=2.067e-02 Linf_H=5.348e+00 L2_M=1.439e-02 (skip 384 elt)
+   horizon common   skipped (M=0.150: no horizon in domain yet)
+   horizon hole+    skipped (M=0.150: no horizon in domain yet)
+step 3: M 0.150 → 0.225  (ΔM=0.075, warm) ...
+  converged=false iters=4  ‖R‖ 1.001e+00→1.309e-08  rel ψ=1.30e-04 β=8.09e-03 Q=1.59e-04  (34s)
+   constraints  free-data: L2_H=2.786e-02 Linf_H=6.078e+00 L2_M=1.943e-02 | solved: L2_H=2.670e-02 Linf_H=6.943e+00 L2_M=2.092e-02 (skip 384 elt)
+   horizon common   area=12.6060  M_irr=0.5008  M_Christ=0.5008  spin J=3.988e-04  axis=(-0.0, 0.0, 1.0)
+   horizon hole+    skipped (M=0.225: no horizon in domain yet)
+step 4: M 0.225 → 0.325  (ΔM=0.1, warm) ...
+  converged=false iters=20  ‖R‖ 1.376e+00→9.313e-02  rel ψ=2.14e-04 β=1.30e-02 Q=8.10e-05  (154s)
+step 5: M 0.225 → 0.275  (ΔM=0.05, warm) ...
+  converged=false iters=5  ‖R‖ 6.816e-01→1.056e-08  rel ψ=2.20e-04 β=1.29e-02 Q=2.02e-04  (40s)
+   constraints  free-data: L2_H=3.278e-02 Linf_H=7.079e+00 L2_M=2.374e-02 | solved: L2_H=3.479e-02 Linf_H=1.198e+01 L2_M=3.005e-02 (skip 384 elt)
+   horizon common   area=22.6078  M_irr=0.6706  M_Christ=0.6706  spin J=2.670e-03  axis=(-0.0, -0.0, -1.0)
+   horizon hole+    skipped (M=0.275: no horizon in domain yet)
+step 6: M 0.275 → 0.350  (ΔM=0.075, warm) ...
+  converged=false iters=20  ‖R‖ 1.058e+00→1.937e-01  rel ψ=2.74e-04 β=1.13e-02 Q=7.72e-05  (156s)
+step 7: M 0.275 → 0.312  (ΔM=0.0375, warm) ...
+  converged=false iters=20  ‖R‖ 5.238e-01→7.969e-02  rel ψ=2.84e-04 β=1.61e-02 Q=2.02e-04  (151s)
+step 8: M 0.275 → 0.294  (ΔM=0.01875, warm) ...
+  converged=false iters=20  ‖R‖ 2.609e-01→1.115e-02  rel ψ=2.62e-04 β=1.51e-02 Q=2.09e-04  (148s)
+FLOOR: cannot advance past M=0.275 to ‖R‖≤1.0e-04 (best floor ‖R‖≈1.11e-02).
+   constraints  free-data: L2_H=3.490e-02 Linf_H=7.701e+00 L2_M=2.549e-02 | solved: L2_H=5.583e-02 Linf_H=3.308e+01 L2_M=5.267e-02 (skip 384 elt)
+   horizon common   area=27.2014  M_irr=0.7356  M_Christ=0.7356  spin J=2.712e-03  axis=(0.0, 0.0, -1.0)
+   horizon hole+    FAILED: ErrorException("Ricci flow step size underflow at iteration 331")
+=== DONE: largest converged M=0.275 (≤ accept=1.0e-04); checkpoints in /home/eschnetter/claude/jl/XCTS/analysis/out ===
