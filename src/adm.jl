@@ -13,7 +13,7 @@
 
 using SpacetimeMetrics
 using HexMeshes: Mesh
-using HexCGSEM: ReferenceElement, DofHandler, QuadratureRule
+using HexCGSEM: ReferenceElement, DofHandler, QuadratureRule, dof_coords
 using StaticArrays: SVector, SMatrix, SArray
 using LinearAlgebra: inv, dot
 using ForwardDiff: ForwardDiff
@@ -81,18 +81,41 @@ function adm_quantities(m::SpacetimeMetrics.AbstractMetric; R::Real = 100.0, nμ
             M_ADM_radii = (M1, M2), J_ADM_radii = (J1, J2), R = Float64(R))
 end
 
-"""
-    adm_quantities(m, U, dof, mesh, refel; R=40.0, nμ=24, nφ=48) -> NamedTuple
+# Largest finite DOF radius. The compactified outer shell maps [this, ∞) onto a single
+# (well-resolved) band of elements via `r(a) = R_inner/(1−a)`, with i⁰ at `a = 1`, so ANY
+# larger radius is still inside the resolved outer element — sampling there is interpolation
+# toward i⁰, not extrapolation.
+function _outer_finite_radius(dof::DofHandler{3}, mesh::Mesh{3}, refel::ReferenceElement)
+    rmax = 0.0
+    @inbounds for x in dof_coords(dof, mesh, refel)
+        all(isfinite, x) || continue
+        r = sqrt(x[1]^2 + x[2]^2 + x[3]^2)
+        r > rmax && (rmax = r)
+    end
+    return rmax
+end
 
-ADM mass and angular momentum of the SOLVED coupled data `U`, reconstructing (γ, ∂γ, K)
-from the solution (see [`_solved_geometry`](@ref)) on spheres of radius `R` and `2R`.
-Use a radius well inside i⁰ but in the asymptotic regime (R ≫ total mass and excision).
+"""
+    adm_quantities(m, U, dof, mesh, refel; R=nothing, nμ=24, nφ=48) -> NamedTuple
+
+ADM mass and angular momentum of the SOLVED coupled data `U` (γ, ∂γ, K reconstructed via
+[`_solved_geometry`](@ref)). Because the mesh is compactified to i⁰ — `1/r` is linear in the
+outer-shell coordinate `a` (`r = R_inner/(1−a)`, i⁰ at `a = 1`) — the integral is read off in
+the **i⁰ limit**: surfaces of radius `R` and `2R` with the Richardson estimate
+`2M(2R) − M(R)` that cancels the leading `1/R` truncation. With `R = nothing` (default) `R` is
+auto-set to `10 ×` the largest finite DOF radius — deep in the resolved outer shell and well
+past any attenuation transition — so the result is the genuine i⁰ value rather than a
+fixed-coordinate-sphere estimate (which, at a radius comparable to the attenuation width, is
+contaminated by the hole→flat transition). Pass an explicit `R` to integrate at a chosen
+radius instead. `M_ADM_radii = (M(R), M(2R))` lets you check convergence to the i⁰ limit.
 """
 function adm_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
-                        mesh::Mesh{3}, refel::ReferenceElement; R::Real = 40.0, nμ::Int = 24, nφ::Int = 48)
+                        mesh::Mesh{3}, refel::ReferenceElement; R::Union{Nothing, Real} = nothing,
+                        nμ::Int = 24, nφ::Int = 48)
+    Rval = R === nothing ? 10 * _outer_finite_radius(dof, mesh, refel) : Float64(R)
     geom = x -> _solved_geometry(m, U, dof, mesh, refel, SVector{3, Float64}(x[1], x[2], x[3]))
-    M1, J1 = _adm_surface(geom, Float64(R), nμ, nφ)
-    M2, J2 = _adm_surface(geom, 2 * Float64(R), nμ, nφ)
+    M1, J1 = _adm_surface(geom, Rval, nμ, nφ)
+    M2, J2 = _adm_surface(geom, 2 * Rval, nμ, nφ)
     return (; M_ADM = _richardson(M1, M2), J_ADM = _richardson(J1, J2),
-            M_ADM_radii = (M1, M2), J_ADM_radii = (J1, J2), R = Float64(R))
+            M_ADM_radii = (M1, M2), J_ADM_radii = (J1, J2), R = Rval)
 end

@@ -160,10 +160,20 @@ because the hole→flat transition over scale ~width contaminates the surface in
 R ≫ width. The binary stacks two holes, a fixed R = 20 that is not uniformly ≫ width across
 the d-ramp, and an inexact ILU-GMRES far field, producing the erratic 0.23…1.64 — *not* a
 radial-resolution deficit. The solution is **angle-independent at i⁰** (the Dirichlet
-condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles). Fixes: a less aggressive /
-properly-conformal superposition with a well-defined far-field mass, and reading M_ADM at
-R ≫ width from a tightly-converged tail — not more resolution. `adm_quantities` /
-`penrose_check.jl` are themselves correct (single-BH-validated).
+condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles).
+
+**The measurement fix is now implemented (read off at i⁰).** `adm_quantities(m, U, dof,
+mesh, refel)` defaults to the i⁰ limit: the compactified outer shell maps `[R_inner, ∞)` to a
+resolved element via `r = R_inner/(1−a)` (i⁰ at `a = 1`, `1/r` linear in `a`), so it
+auto-scales the surface radius to `10 ×` the largest finite DOF radius — deep in that shell
+and far past the attenuation transition — and Richardson-extrapolates. The mesh resolves
+arbitrarily large `R` (verified to `R = 10⁴`), so this is the genuine i⁰ value. Validation
+(solved single hole): width = ∞ → **M_ADM = 1.0000**; width = 8 → a clean, converged
+**0.7665** (per-radius 0.768, 0.768), where the old fixed `R = 20` drifted to 0.78. The
+reduction below the bare mass is the genuine attenuation physics, now cleanly quantified —
+not more resolution. (The complementary lever is a less-aggressive / properly-conformal
+superposition with a larger far-field mass.) `adm_quantities` / `penrose_check.jl` are
+themselves correct (single-BH-validated).
 
 **Why the "common-horizon mass" came out off — there is no common horizon at d = 2.2.** On
 the free data the fast flow from the centre does not converge to a marginally-trapped

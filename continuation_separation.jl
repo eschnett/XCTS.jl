@@ -106,7 +106,7 @@ end
 function report_validity(d, U)
     try
         m = mk(d); mesh = makemesh(d); dof = DofHandler(mesh, p)
-        adm = adm_quantities(m, U, dof, mesh, refel; R = 20.0)
+        adm = adm_quantities(m, U, dof, mesh, refel)            # i⁰ limit (auto-scaled R)
         @printf("   M_ADM=%.4f  J_ADM=(%.2e, %.2e, %.2e)\n", adm.M_ADM, adm.J_ADM[1], adm.J_ADM[2], adm.J_ADM[3])
         hor = try
             apparent_horizon(m, U, dof, mesh, refel; origin = SVector(0.0, 0.0, 0.0),
