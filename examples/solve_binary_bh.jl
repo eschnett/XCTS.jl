@@ -6,7 +6,7 @@
 #
 # Mass convention: bare masses sum to 1 (M₁ = M₂ = ½). The excision radius R1 is each
 # hole's horizon (r₊ = 2M); the common horizon is approached by decreasing d (see
-# `continuation_separation.jl`). Realistic resolutions belong on Symmetry (see `run.sh`);
+# `examples/continuation_separation.jl`). Realistic resolutions belong on Symmetry (see `run.sh`);
 # this script runs a modest case to demonstrate the pipeline end-to-end. The close
 # at-rest binary need not converge (the documented compactness ceiling).
 #
@@ -53,4 +53,4 @@ for (lbl, x0) in (("hole +", SVector(d / 2, 0.0, 0.0)), ("hole −", SVector(-d 
     q.success && @printf("  %s apparent horizon: M_irr=%.4f  spin J=%.3e\n", lbl, q.irreducible_mass, q.spin)
 end
 @printf("Note: M_ADM < M_AH1 + M_AH2 is physical (negative binding energy). Close common-horizon\n")
-@printf("      binaries require the separation continuation (continuation_separation.jl) on Symmetry.\n")
+@printf("      binaries require the separation continuation (examples/continuation_separation.jl) on Symmetry.\n")

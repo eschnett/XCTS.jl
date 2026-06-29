@@ -8,7 +8,7 @@ diagnostics.*
 
 > **Re-validated on the cleaned package (2026-06-28, Symmetry, 64-core).** This replaces
 > the earlier *mass*-continuation campaign tables; the supported path now reaches the
-> close binary by **separation** continuation (`../continuation_separation.jl`). What is
+> close binary by **separation** continuation (`../examples/continuation_separation.jl`). What is
 > re-confirmed here: the full unit suite (131 tests) is green on the cluster; single-BH
 > data converges spectrally to machine precision; and the binary **solve** converges down
 > to a close separation via warm-started separation continuation. What is **not** settled:
@@ -186,7 +186,7 @@ converges to |H| ~ 1e-13, as the individual horizons do. With individual horizon
 radius ~ 0.87 around centres ± 1.1, d = 2.2 is right at the merger threshold and a clean
 common horizon has not robustly formed. The earlier M_irr = 1.70 was the finder's
 stall-detection declaring `success` on a non-trapped surface — a **false positive**, not
-under-resolution. `continuation_separation.jl` now gates the common-horizon report on |H|.
+under-resolution. `examples/continuation_separation.jl` now gates the common-horizon report on |H|.
 Reaching a genuine common horizon needs a slightly smaller d (and a higher-lmax, well-seeded
 finder for the peanut-shaped MOTS at onset).
 

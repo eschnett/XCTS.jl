@@ -9,7 +9,7 @@
 #
 # Mass convention: the bare masses sum to 1 (M₁ = M₂ = ½). With the AH BC the excision
 # radius R1 IS each hole's horizon (Schwarzschild r₊ = 2M = 1 for M = ½), so the
-# common horizon is approached by decreasing the separation d (continuation_separation.jl),
+# common horizon is approached by decreasing the separation d (examples/continuation_separation.jl),
 # not by raising the mass.
 
 using Test

@@ -48,7 +48,7 @@ For a binary, use `SuperposedKerrSchildSpEC` (direct-K, attenuation width ≈ se
 [`examples/solve_binary_bh.jl`](examples/solve_binary_bh.jl). Binaries are large — run them
 on a 64-core node (`bash copy-to-symmetry.sh`, then `launch.sh` / `run.sh`); the close
 common-horizon binary is approached with the separation continuation
-[`continuation_separation.jl`](continuation_separation.jl).
+[`examples/continuation_separation.jl`](examples/continuation_separation.jl).
 
 ## Diagnostics
 

@@ -3,7 +3,7 @@
 #   bash run.sh test            # the unit suite (incl. the gated binary smoke test)
 #   bash run.sh single [spin]   # examples/solve_single_bh.jl (single-BH convergence)
 #   bash run.sh binary [d p Ω₀] # examples/solve_binary_bh.jl (one binary solve)
-#   bash run.sh cont [p]        # continuation_separation.jl (walk d: separated → close)
+#   bash run.sh cont [p]        # examples/continuation_separation.jl (walk d: separated → close)
 # Default task: test. ILU-GMRES keeps memory bounded; OpenBLAS spans both sockets for
 # any direct-LU frontal work.
 export JULIA_DEPOT_PATH=/home/eschnetter/claude/depot
@@ -21,7 +21,7 @@ case "$task" in
   test)   XCTS_RUN_BINARY=1 julia -t 64 --project=. -e 'using Pkg; Pkg.test()' ;;
   single) julia -t 64 --project=. examples/solve_single_bh.jl "$@" ;;
   binary) julia -t 64 --project=. examples/solve_binary_bh.jl "$@" ;;
-  cont)   julia -t 64 --project=. continuation_separation.jl "$@" ;;
+  cont)   julia -t 64 --project=. examples/continuation_separation.jl "$@" ;;
   *) echo "unknown task: $task (expected test|single|binary|cont)"; exit 1 ;;
 esac
 echo "=== done $(date) ==="

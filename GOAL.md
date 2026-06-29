@@ -39,7 +39,7 @@ initial data.
 
 - The superposed background itself (`init = :seed`). For a separation sweep, walk
   the initial guess from well-separated to close holes (warm-start from the
-  previous separation; see `continuation_separation.jl`).
+  previous separation; see `examples/continuation_separation.jl`).
 
 ## Boundary conditions
 
