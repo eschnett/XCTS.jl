@@ -144,20 +144,26 @@ slightly *inside* R1 (Θ > 0 on R1) and shrinks (M_irr 0.51 → 0.43) as d decre
 sensible M_irr ~ 0.43–0.51 shows the earlier "common-horizon M_irr = 1.7" was a finder
 artifact, not a real surface.
 
-**Why the ADM mass came out off — attenuation strips the tail, and the measurement radius
-was mis-placed.** The machinery is sound: a solved single hole (width = ∞) gives
-M_ADM = 1.000 stably for surface radii R = 3…25, with J ≈ 0. The binary differs for two
-reasons. (i) The width = d Gaussian attenuation makes the *free data* asymptotically flat —
-its conformal metric → δ faster than any power — so the free-data ADM mass → 0 as R grows
-(verified ≈ 0.0000 at R ≥ 40 for every d); the physical mass is generated entirely by the
-solve and lives in ψ's 1/r tail. (ii) The Part-G run read the surface integral at a *fixed
-coordinate* R = 20, but with `A = 2d` the mesh extent scales with d, so at small d (small A)
-R = 20 falls in the under-resolved compactified shell near i⁰ — giving the erratic, even
-> total-mass, values. The solution itself is **angle-independent at i⁰** (the Dirichlet
-condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles). The fix is to read the ADM
-mass on a d-appropriate, resolved surface (scale R with the mesh, or extract the 1/r
-coefficient at i⁰), not a fixed coordinate sphere; `adm_quantities`/`penrose_check.jl` are
-themselves correct (single-BH-validated).
+**Why the ADM mass came out off — the attenuation transition, not resolution.** `R` in
+`adm_quantities` is the *physical* (uncompactified) coordinate radius of the integration
+sphere `x = R n̂`, evaluated at R and 2R with a Richardson estimate `2M(2R) − M(R)`; the
+point is located on the compactified mesh, but R is the asymptotically-flat coordinate
+radius, not a compactified coordinate. The measurement and the compactified-mesh resolution
+are sound: the analytic un-attenuated binary returns M_ADM = 1.0000 at *every* R = 20…160,
+and a solved single hole (width = ∞) returns M_ADM = 1.000 at R = 5…25. The difficulty is
+the **width = d attenuation**: the Gaussian makes the conformal metric exactly flat in the
+far field (free-data ADM mass → 0, verified at R ≥ 40 for every d), so the entire mass must
+be rebuilt in the *solved* ψ tail. A single hole *with* attenuation reproduces the symptom
+on the same mesh — the solve does rebuild most of the mass (M_ADM ≈ 0.8) but the value is
+**reduced** below the bare M = 1 and only **drifts** toward it (0.84 → 0.78 over R = 5 → 20),
+because the hole→flat transition over scale ~width contaminates the surface integral until
+R ≫ width. The binary stacks two holes, a fixed R = 20 that is not uniformly ≫ width across
+the d-ramp, and an inexact ILU-GMRES far field, producing the erratic 0.23…1.64 — *not* a
+radial-resolution deficit. The solution is **angle-independent at i⁰** (the Dirichlet
+condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles). Fixes: a less aggressive /
+properly-conformal superposition with a well-defined far-field mass, and reading M_ADM at
+R ≫ width from a tightly-converged tail — not more resolution. `adm_quantities` /
+`penrose_check.jl` are themselves correct (single-BH-validated).
 
 **Why the "common-horizon mass" came out off — there is no common horizon at d = 2.2.** On
 the free data the fast flow from the centre does not converge to a marginally-trapped
