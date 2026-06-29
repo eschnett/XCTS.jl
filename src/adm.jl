@@ -82,9 +82,9 @@ function adm_quantities(m::SpacetimeMetrics.AbstractMetric; R::Real = 100.0, nμ
 end
 
 # Largest finite DOF radius. The compactified outer shell maps [this, ∞) onto a single
-# (well-resolved) band of elements via `r(a) = R_inner/(1−a)`, with i⁰ at `a = 1`, so ANY
-# larger radius is still inside the resolved outer element — sampling there is interpolation
-# toward i⁰, not extrapolation.
+# (well-resolved) band of elements via `r(a) = R_inner/(1−a)`, with i⁰ at `a = 1`, so the
+# surface integral can be evaluated at arbitrarily large `r` (sampling the field there is
+# interpolation within the resolved outer element, not extrapolation).
 function _outer_finite_radius(dof::DofHandler{3}, mesh::Mesh{3}, refel::ReferenceElement)
     rmax = 0.0
     @inbounds for x in dof_coords(dof, mesh, refel)
@@ -100,14 +100,17 @@ end
 
 ADM mass and angular momentum of the SOLVED coupled data `U` (γ, ∂γ, K reconstructed via
 [`_solved_geometry`](@ref)). Because the mesh is compactified to i⁰ — `1/r` is linear in the
-outer-shell coordinate `a` (`r = R_inner/(1−a)`, i⁰ at `a = 1`) — the integral is read off in
-the **i⁰ limit**: surfaces of radius `R` and `2R` with the Richardson estimate
-`2M(2R) − M(R)` that cancels the leading `1/R` truncation. With `R = nothing` (default) `R` is
-auto-set to `10 ×` the largest finite DOF radius — deep in the resolved outer shell and well
-past any attenuation transition — so the result is the genuine i⁰ value rather than a
-fixed-coordinate-sphere estimate (which, at a radius comparable to the attenuation width, is
-contaminated by the hole→flat transition). Pass an explicit `R` to integrate at a chosen
-radius instead. `M_ADM_radii = (M(R), M(2R))` lets you check convergence to the i⁰ limit.
+outer-shell coordinate `a` (`r = R_inner/(1−a)`, i⁰ at `a = 1`) — the integral is
+**Richardson-extrapolated to the i⁰ limit**: evaluate on surfaces of radius `R` and `2R` and
+take `2M(2R) − M(R)`, cancelling the leading `1/R` truncation (residual O(1/R²)). This
+extrapolates *toward* i⁰ — it is not a read-off at the i⁰ node, where the surface-integral
+integrand is 0×∞ (∂γ → 0, r² → ∞). With `R = nothing` (default) `R` is auto-set to `10 ×` the
+largest finite DOF radius — deep in the resolved outer shell and well past any attenuation
+transition. Because the shell resolves arbitrarily large `r`, `R` can be pushed out until the
+O(1/R²) residual is negligible, so the value matches the i⁰ limit to high accuracy — unlike a
+fixed-coordinate sphere at a radius comparable to the attenuation width, which is contaminated
+by the hole→flat transition. Pass an explicit `R` to integrate at a chosen radius.
+`M_ADM_radii = (M(R), M(2R))` shows the approach to the limit.
 """
 function adm_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
                         mesh::Mesh{3}, refel::ReferenceElement; R::Union{Nothing, Real} = nothing,

@@ -162,12 +162,16 @@ the d-ramp, and an inexact ILU-GMRES far field, producing the erratic 0.23…1.6
 radial-resolution deficit. The solution is **angle-independent at i⁰** (the Dirichlet
 condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles).
 
-**The measurement fix is now implemented (read off at i⁰).** `adm_quantities(m, U, dof,
-mesh, refel)` defaults to the i⁰ limit: the compactified outer shell maps `[R_inner, ∞)` to a
-resolved element via `r = R_inner/(1−a)` (i⁰ at `a = 1`, `1/r` linear in `a`), so it
-auto-scales the surface radius to `10 ×` the largest finite DOF radius — deep in that shell
-and far past the attenuation transition — and Richardson-extrapolates. The mesh resolves
-arbitrarily large `R` (verified to `R = 10⁴`), so this is the genuine i⁰ value. Validation
+**The measurement fix is now implemented (Richardson extrapolation to the i⁰ limit).**
+`adm_quantities(m, U, dof, mesh, refel)` no longer integrates at a fixed coordinate radius:
+the compactified outer shell maps `[R_inner, ∞)` to a resolved element via `r = R_inner/(1−a)`
+(i⁰ at `a = 1`, `1/r` linear in `a`), so it auto-scales the surface radius to `10 ×` the
+largest finite DOF radius — deep in that shell and far past the attenuation transition — and
+Richardson-extrapolates `2M(2R) − M(R)` to the `1/R → 0` (i⁰) limit. This extrapolates
+*toward* i⁰; it is not a read-off at the i⁰ node (the surface-integral integrand is 0×∞
+there). But the mesh resolves arbitrarily large `R` (verified to `R = 10⁴`), so `R` can be
+pushed out until the O(1/R²) residual is negligible — the value matches the i⁰ limit to high
+accuracy. Validation
 (solved single hole): width = ∞ → **M_ADM = 1.0000**; width = 8 → a clean, converged
 **0.7665** (per-radius 0.768, 0.768), where the old fixed `R = 20` drifted to 0.78. The
 reduction below the bare mass is the genuine attenuation physics, now cleanly quantified —

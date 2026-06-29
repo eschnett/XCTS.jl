@@ -44,8 +44,8 @@ h = s.result.history
 c = constraint_norms(m, mesh, refel; source = :solved, U = s.U, dof = s.dof)
 @printf("  independent ADM constraints: L²(H)=%.2e  L²(M)=%.2e  (i⁰ layer excluded)\n", c.L2_H, c.L2_M)
 
-# ADM mass & spin read off at i⁰ (auto-scaled surface radius, Richardson limit), and each
-# hole's apparent-horizon mass/spin.
+# ADM mass & spin by Richardson extrapolation to the i⁰ limit (auto-scaled large radius),
+# and each hole's apparent-horizon mass/spin.
 adm = adm_quantities(m, s.U, s.dof, mesh, refel)
 @printf("  M_ADM=%.4f  J_ADM=(%.3f, %.3f, %.3f)\n", adm.M_ADM, adm.J_ADM[1], adm.J_ADM[2], adm.J_ADM[3])
 for (lbl, x0) in (("hole +", SVector(d / 2, 0.0, 0.0)), ("hole −", SVector(-d / 2, 0.0, 0.0)))
