@@ -119,31 +119,59 @@ compactness — the quantitative reason close/heavy holes are hard, and why the 
 
 ---
 
-## 4. Masses, spins, and validity — status (open items)
+## 4. Masses, spins, and validity — re-investigated (2026-06-28)
 
-- **Spin: reliable.** Across the whole separation ramp the ADM angular momentum is
-  **J_ADM ≈ 0** (|J| ~ 1e-8…1e-9), correctly recovering the non-spinning (a = 0) case.
-  `KorzynskiSpin` itself recovers the quasi-local spin J = M a to machine precision with
-  **no spin ceiling** (its own suite, 60/60, includes Kerr to a = 0.99 and boosted/tilted
-  slicings); it is reused unmodified.
+Three targeted investigations resolve the Part-G "diagnostics gap": the individual black
+holes are confirmed horizons, and the off ADM mass and off "common-horizon" mass both have
+definite, non-mysterious causes.
 
-- **ADM mass & horizon mass for the close binary: not yet trustworthy.** The quick
-  solved-data diagnostics give physically implausible numbers in the apparent-horizon-BC
-  setup — e.g. at d = 2.2 the i⁰ surface integral returns M_ADM ≈ 1.6 and the solved-data
-  horizon finder reports a "common horizon" with M_irr ≈ 1.7, both far above the total bare
-  mass (1.0). Two causes: (i) with the AH BC the excision sits **on** each individual
-  horizon, so the in-domain horizon finder (validated with the excision strictly *inside*
-  the horizon) has no interior to sample; (ii) the i⁰ surface integral is taken at a fixed
-  coordinate radius while `A = 2d` moves the mesh extent with d, and the width≈d attenuation
-  reshapes the asymptotic mass tail. So the **Penrose validity** of the close binary
-  (M_ADM ≥ √(A_outer/16π)) is **not established here**.
+**Individual horizons — confirmed without solving, spins ≈ 0.** With the apparent-horizon
+BC the excision sphere *is* the horizon by construction, so this is checked directly on the
+analytic free data (defined everywhere — no excision, no solve). The fast-flow finder
+locates an individual marginally-trapped surface around each hole to machine precision
+(residual |H| ~ 1e-15), and the physical expansion Θ on the excision sphere crosses zero
+there:
 
-- **Path to close the gap (next):** measure the ADM mass at i⁰ with a d-independent,
-  asymptotically-placed surface (or directly at i⁰), and add a quasi-local horizon-mass
-  measurement *on* the excision sphere (rather than a volume finder) for AH-BC data. The
-  validity gate itself — `adm_quantities` + `analysis/penrose_check.jl` — is correct
-  (it tests areas, not masses, and is validated on analytic Kerr and solved single holes);
-  it is the binary solved-data inputs that need the above adaptation.
+| d (width = d) | Θ̄·R1 on r = R1 | found-horizon areal r | M_irr | Korzyński spin J |
+|---|---|---|---|---|
+| 8.0 | −0.01 (≈ 0) | 1.012 | 0.506 | 3e-18 |
+| 3.0 | +0.17 | 0.932 | 0.466 | 1e-18 |
+| 2.2 | +0.35 | 0.868 | 0.434 | 0 |
+
+Each hole is a genuine, **non-spinning** (a = 0) apparent horizon. Two notes: R1 = 2M is the
+horizon only in the isolated limit — for the close, attenuated binary the true horizon sits
+slightly *inside* R1 (Θ > 0 on R1) and shrinks (M_irr 0.51 → 0.43) as d decreases; and the
+sensible M_irr ~ 0.43–0.51 shows the earlier "common-horizon M_irr = 1.7" was a finder
+artifact, not a real surface.
+
+**Why the ADM mass came out off — attenuation strips the tail, and the measurement radius
+was mis-placed.** The machinery is sound: a solved single hole (width = ∞) gives
+M_ADM = 1.000 stably for surface radii R = 3…25, with J ≈ 0. The binary differs for two
+reasons. (i) The width = d Gaussian attenuation makes the *free data* asymptotically flat —
+its conformal metric → δ faster than any power — so the free-data ADM mass → 0 as R grows
+(verified ≈ 0.0000 at R ≥ 40 for every d); the physical mass is generated entirely by the
+solve and lives in ψ's 1/r tail. (ii) The Part-G run read the surface integral at a *fixed
+coordinate* R = 20, but with `A = 2d` the mesh extent scales with d, so at small d (small A)
+R = 20 falls in the under-resolved compactified shell near i⁰ — giving the erratic, even
+> total-mass, values. The solution itself is **angle-independent at i⁰** (the Dirichlet
+condition forces ψ = 1 there; J_ADM ≈ 0, no spurious multipoles). The fix is to read the ADM
+mass on a d-appropriate, resolved surface (scale R with the mesh, or extract the 1/r
+coefficient at i⁰), not a fixed coordinate sphere; `adm_quantities`/`penrose_check.jl` are
+themselves correct (single-BH-validated).
+
+**Why the "common-horizon mass" came out off — there is no common horizon at d = 2.2.** On
+the free data the fast flow from the centre does not converge to a marginally-trapped
+surface at d = 2.2 (it stalls at |H| ~ 0.2–0.3; at d = 3 at |H| ~ 13) — a genuine MOTS
+converges to |H| ~ 1e-13, as the individual horizons do. With individual horizons of areal
+radius ~ 0.87 around centres ± 1.1, d = 2.2 is right at the merger threshold and a clean
+common horizon has not robustly formed. The earlier M_irr = 1.70 was the finder's
+stall-detection declaring `success` on a non-trapped surface — a **false positive**, not
+under-resolution. `continuation_separation.jl` now gates the common-horizon report on |H|.
+Reaching a genuine common horizon needs a slightly smaller d (and a higher-lmax, well-seeded
+finder for the peanut-shaped MOTS at onset).
+
+**KorzynskiSpin** itself recovers J = M a to machine precision with no spin ceiling (its own
+60/60 suite, incl. Kerr to a = 0.99 and boosted/tilted slicings); it is reused unmodified.
 
 ---
 

@@ -108,18 +108,22 @@ function report_validity(d, U)
         m = mk(d); mesh = makemesh(d); dof = DofHandler(mesh, p)
         adm = adm_quantities(m, U, dof, mesh, refel; R = 20.0)
         @printf("   M_ADM=%.4f  J_ADM=(%.2e, %.2e, %.2e)\n", adm.M_ADM, adm.J_ADM[1], adm.J_ADM[2], adm.J_ADM[3])
-        ch = try
-            horizon_quantities(m, U, dof, mesh, refel; origin = SVector(0.0, 0.0, 0.0),
-                               lmax = 10, r_guess = max(0.7d, 1.2), maxiters = 400)
+        hor = try
+            apparent_horizon(m, U, dof, mesh, refel; origin = SVector(0.0, 0.0, 0.0),
+                             lmax = 10, r_guess = max(0.7d, 1.2), maxiters = 400)
         catch
-            (; success = false)
+            nothing
         end
-        if ch.success && sqrt(ch.area / (4π)) > 1.1 * (d / 2)
-            bound = sqrt(ch.area / (16π))
-            @printf("   common horizon (solved): M_irr=%.4f  spin=%.2e  Penrose: M_ADM %s √(A/16π)=%.4f\n",
-                    ch.irreducible_mass, ch.spin, adm.M_ADM ≥ bound ? "≥" : "<", bound)
+        # A genuine MOTS converges to |H| ~ 1e-13; a stalled, non-trapped surface floors
+        # at |H| ~ O(0.1–10). Gate on the residual — the finder's `success` flag alone
+        # (stall-detection) otherwise reports spurious "common horizons".
+        if hor !== nothing && hor.success && hor.H_norm < 1.0e-4 && sqrt(hor.area / (4π)) > 1.1 * (d / 2)
+            Mirr = sqrt(hor.area / (16π))
+            @printf("   common horizon (solved, |H|=%.1e): M_irr=%.4f  Penrose: M_ADM %s √(A/16π)=%.4f\n",
+                    hor.H_norm, Mirr, adm.M_ADM ≥ Mirr ? "≥" : "<", Mirr)
         else
-            @printf("   no common horizon on solved data @ d=%.3f (individual horizons at the excision)\n", d)
+            @printf("   no converged common horizon @ d=%.3f (|H|=%.1e); the per-hole excision spheres are the BHs\n",
+                    d, hor === nothing ? Inf : hor.H_norm)
         end
     catch
         @printf("   (validity diagnostics unavailable @ d=%.3f)\n", d)
