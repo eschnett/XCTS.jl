@@ -30,8 +30,10 @@ if mode === :single
                         M_f = k.M_f, M_h = k.M_h, M_i = k.M_i, M_s = k.M_s,
                         inner_bc = :dirichlet, outer_bc = :dirichlet)
     knobs0 = (; M = 2, M_f = 2, M_h = 1, M_i = 1, M_s = 1)
+    # matrix-free Newton–Krylov (LOR-preconditioned) — never assembles the (p+1)⁶ Jacobian, so high
+    # p fits in laptop RAM; dogleg is efficient at the inexact-GMRES residual floor.
     solve_opts = (; horizon_bc = false, shift_bc = false, tol = 1e-10, maxit = 40,
-                  globalization = :linesearch, linear = :ilu_gmres, verbose = false)
+                  globalization = :dogleg, linear = :matrix_free, verbose = false)
     # excision surface(s) to report a horizon at: the single hole at the origin (KS r₊ = 2M = 2).
     horizons = [("hole", SVector(0.0, 0.0, 0.0), 2.0)]
 
@@ -50,7 +52,7 @@ else  # :binary — close equal-mass at-rest binary (SpEC direct-K, width≈d), 
     solve_opts = (; horizon_bc = true, shift_bc = true,
                   horizon_centers = [Tuple(pos1), Tuple(pos2)],
                   tol = 1e-10, maxit = 30, globalization = :dogleg,
-                  linear = :ilu_gmres, verbose = false)
+                  linear = :matrix_free, verbose = false)
     # excision surfaces to report a horizon at: the two per-hole excision spheres (r₊ = 2M = R1).
     horizons = [("hole1", pos1, 1.1 * R1), ("hole2", pos2, 1.1 * R1)]
 end

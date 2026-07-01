@@ -19,4 +19,6 @@ end
     include("test_constraints.jl")
     _section("test_adaptive.jl")
     include("test_adaptive.jl")
+    _section("test_matfree.jl")
+    include("test_matfree.jl")
 end

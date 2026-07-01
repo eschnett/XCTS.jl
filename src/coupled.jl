@@ -543,7 +543,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     verbose::Bool = false, init::Symbol = :flat,
                     u0::Union{Nothing, AbstractVector} = nothing,
                     globalization::Symbol = :linesearch,
-                    gmres_rtol::Real = 1.0e-8, linear::Symbol = :ilu_gmres, ilu_tau::Real = 0.01,
+                    gmres_rtol::Real = 1.0e-8, linear::Symbol = :matrix_free, ilu_tau::Real = 0.01,
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
@@ -703,42 +703,78 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     n = NF * ndofs
     zerodir = Dict{Int, Float64}(d => 0.0 for d in keys(dir))
 
-    # Linear solver for the assembled (pointwise-tangent) Jacobian: `:ilu_gmres`
-    # (ILU-preconditioned GMRES — ~10 resolution-independent iterations, avoids the
-    # O(N²) direct-LU fill-in; the production default) or `:lu` (direct UMFPACK, for
-    # small single-BH validation where it reaches machine-precision residuals). The
-    # ILU path also supplies dogleg's Newton step via `precond_solve` (free submatrix).
-    linear in (:lu, :ilu_gmres) ||
-        throw(ArgumentError("linear must be :lu or :ilu_gmres, got :$linear"))
+    # Linear solver. `:matrix_free` (default): never assemble the O((p+1)⁶) coupled Jacobian —
+    # apply it (and its transpose) via the pointwise tangent, GMRES-preconditioned by the sparse
+    # low-order-refined operator (`loworder.jl`); this is the production path and the only one that
+    # scales to high p on modest memory. `:ilu_gmres` / `:lu` ASSEMBLE the full Jacobian (ILU-GMRES
+    # or direct UMFPACK) and are kept for small single-BH validation (`:lu` → machine precision).
+    linear in (:lu, :ilu_gmres, :matrix_free) ||
+        throw(ArgumentError("linear must be :lu, :ilu_gmres, or :matrix_free, got :$linear"))
     precond_solve = (linear === :ilu_gmres) ?
         ((Aff, rhs) -> _ilu_gmres_free(Aff, rhs; rtol = gmres_rtol, τ = ilu_tau, verbose = verbose)) : nothing
     _full_lin(KJ, b, zd, nn) = linear === :ilu_gmres ?
         _solve_dirichlet_ilu_gmres(KJ, b, zd, nn; rtol = gmres_rtol, τ = ilu_tau, verbose = verbose) :
         solve_dirichlet_lu(KJ, b, zd, nn)
 
-    jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
-    linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
-
-    # Add the apparent-horizon boundary Jacobian to the assembled Jacobian, consistent with the
-    # residual's boundary load. With the SOLVED-K BC this couples the ψ-rows to the element's
-    # (ψ,β,Q) DOFs (J̃ depends on ∂β), not just (ψ,ψ).
-    if horizon_bc
-        base_jac = jacobian
-        jacobian = U -> base_jac(U) + horizon_solved_jac(hcache, U, ndofs, n)
-    end
-
-    # Replace the excision β rows of the assembled Jacobian with the Killing-horizon
-    # shift constraint (zero the PDE rows via the row mask, add the (ψ,Q)-coupled
-    # constraint Jacobian) — matching the residual's β-row replacement.
+    # Shift-BC β-row mask (used by both the assembled Jacobian wrapper and the matrix-free apply).
+    shift_rowmask = zeros(Float64, n)
     if shift_bc
-        shift_rowmask = zeros(Float64, n)
         for g in shift_g, i in 1:3
             shift_rowmask[i * ndofs + g] = 1.0
         end
-        Dmask = Diagonal(shift_rowmask)
-        shift_jac = jacobian
-        jacobian = U -> (J = shift_jac(U); J - Dmask * J + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
     end
+    Dmask = Diagonal(shift_rowmask)
+    # BC modification of a sparse bulk operator M (matches the residual's BCs): add the
+    # apparent-horizon Robin Jacobian (ψ-rows coupled to (ψ,β,Q) via J̃(∂β)), then replace the
+    # excision β rows with the Killing-horizon shift constraint. Cheap — boundary/algebraic.
+    _bc_modify(M, U) = begin
+        horizon_bc && (M = M + horizon_solved_jac(hcache, U, ndofs, n))
+        shift_bc && (M = M - Dmask * M + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
+        M
+    end
+
+    if linear === :matrix_free
+        # `jacobian(U)` returns a lightweight forward/adjoint operator (NamedTuple), never a matrix:
+        # `fwd(v) = J·v`, `adj(x) = Jᵀ·x`, full-space, BCs included (bulk matrix-free; the cheap
+        # sparse horizon/shift Jacobians applied around it, consistent with the assembled path).
+        jacobian = function (U)
+            Hsp = horizon_bc ? horizon_solved_jac(hcache, U, ndofs, n) : nothing
+            Ssp = shift_bc ? _shift_constraint_jac(U, shift_g, shift_s, ndofs, n) : nothing
+            dgc = precompute_dg(U, dof, mesh, tq, Ji, P)   # cache dG once per iterate (matvec-invariant)
+            fwd = function (v)
+                y = _bulk_jvp!(Vector{Float64}(undef, n), U, v, dof, mesh, tq, w, Ji, P; dg = dgc)
+                Hsp === nothing || (y .+= Hsp * v)
+                if shift_bc
+                    @inbounds for g in shift_g, i in 1:3
+                        y[i * ndofs + g] = 0.0
+                    end
+                    y .+= Ssp * v
+                end
+                return y
+            end
+            adj = function (x)
+                xm = copy(x)
+                if shift_bc
+                    @inbounds for g in shift_g, i in 1:3
+                        xm[i * ndofs + g] = 0.0
+                    end
+                end
+                y = _bulk_vjp!(Vector{Float64}(undef, n), U, xm, dof, mesh, tq, w, Ji, P; dg = dgc)
+                Hsp === nothing || (y .+= transpose(Hsp) * xm)
+                Ssp === nothing || (y .+= transpose(Ssp) * x)
+                return y
+            end
+            return (; U = U, fwd = fwd, adj = adj)
+        end
+    else
+        jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
+        # Assembled BC Jacobians, consistent with the residual's boundary load / β-row replacement.
+        if horizon_bc || shift_bc
+            base_jac = jacobian
+            jacobian = U -> _bc_modify(base_jac(U), U)
+        end
+    end
+    linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)   # assembled paths (matrix-free overrides below)
 
     # Keep ψ (block 1) and Q (block 5) positive; β may be negative.
     function admissible(U)
@@ -758,10 +794,24 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     use_dogleg = globalization === :dogleg
 
     if Cmat === nothing
+        ls, lop = linsolve, nothing
+        if linear === :matrix_free
+            freeidx = findall(d -> !haskey(dir, d), 1:n)
+            _emb(x) = (xf = zeros(Float64, n); @inbounds for (i, g) in enumerate(freeidx); xf[g] = x[i]; end; xf)
+            _Jf(KJ, x) = KJ.fwd(_emb(x))[freeidx]
+            _Jtf(KJ, x) = KJ.adj(_emb(x))[freeidx]
+            _mkprec(U) = build_loworder_preconditioner(U, dof, mesh, refel, freedata;
+                             bc_modify = M -> _bc_modify(M, U), free = freeidx, τ = ilu_tau)
+            _solvef(KJ, rhs) = first(matfree_gmres((y, x) -> (y .= _Jf(KJ, x)), rhs, length(freeidx);
+                                                   N = _mkprec(KJ.U), rtol = gmres_rtol, memory = 200))
+            ls = (KJ, b) -> _emb(_solvef(KJ, b[freeidx]))
+            lop = u -> (KJ = jacobian(u); (; applyJ = x -> _Jf(KJ, x), applyJt = x -> _Jtf(KJ, x),
+                                           newton_solve = rhs -> _solvef(KJ, rhs)))
+        end
         res = _newton_core(n, dir, residual, jacobian, U0;
                            tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
-                           verbose = verbose, linsolve = linsolve, admissible = admissible,
-                           dogleg = use_dogleg, precond_solve = precond_solve)
+                           verbose = verbose, linsolve = ls, admissible = admissible,
+                           dogleg = use_dogleg, precond_solve = precond_solve, linop = lop)
     else
         # Mortar reduction: run Newton in the INDEPENDENT coupled space (NF·n_indep),
         # reusing the full-space `residual`/`jacobian` assemblers wrapped by the
@@ -791,22 +841,39 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             Rw = zeros(Float64, nw)
             return _project_fields!(Rw, residual(Uf), Ct, ndofs, nind)
         end
-        jacobian_w = function (Uw)
-            Uf = zeros(Float64, n)
-            _lift_fields!(Uf, Uw, Cmat, ndofs, nind)
-            return sparse(transpose(Ccpl) * jacobian(Uf) * Ccpl)
-        end
-        linsolve_w = (KJ, b) -> _full_lin(KJ, b, zerodir_w, nw)
         admissible_w = function (Uw)
             @inbounds for k in 1:nind
                 (Uw[k] > 0 && Uw[4 * nind + k] > 0) || return false
             end
             return true
         end
+        _liftw(Uw) = (Uf = zeros(Float64, n); _lift_fields!(Uf, Uw, Cmat, ndofs, nind); Uf)
+        if linear === :matrix_free
+            # Reduced matrix-free operator: (Ccplᵀ J Ccpl) applied without assembling J. `jacobian_w`
+            # returns the FULL-space forward/adjoint op at Uf = Ccpl·Uw; the reduced applies wrap it
+            # with Ccpl / Ccplᵀ and restrict to the reduced free DOFs. LOR reduced likewise.
+            jacobian_w = Uw -> jacobian(_liftw(Uw))
+            free_w = findall(d -> !haskey(dir_w, d), 1:nw)
+            _embw(x) = (xw = zeros(Float64, nw); @inbounds for (i, g) in enumerate(free_w); xw[g] = x[i]; end; xw)
+            _projw(yf) = (yw = zeros(Float64, nw); _project_fields!(yw, yf, Ct, ndofs, nind); yw)
+            _Jfw(KJ, x) = _projw(KJ.fwd(_liftw(_embw(x))))[free_w]
+            _Jtfw(KJ, x) = _projw(KJ.adj(_liftw(_embw(x))))[free_w]
+            _mkprecw(Uf) = build_loworder_preconditioner(Uf, dof, mesh, refel, freedata;
+                               bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau)
+            _solvefw(KJ, rhs) = first(matfree_gmres((y, x) -> (y .= _Jfw(KJ, x)), rhs, length(free_w);
+                                                    N = _mkprecw(KJ.U), rtol = gmres_rtol, memory = 200))
+            linsolve_w = (KJ, b) -> _embw(_solvefw(KJ, b[free_w]))
+            linop_w = uw -> (KJ = jacobian_w(uw); (; applyJ = x -> _Jfw(KJ, x), applyJt = x -> _Jtfw(KJ, x),
+                                                   newton_solve = rhs -> _solvefw(KJ, rhs)))
+        else
+            jacobian_w = Uw -> sparse(transpose(Ccpl) * jacobian(_liftw(Uw)) * Ccpl)
+            linsolve_w = (KJ, b) -> _full_lin(KJ, b, zerodir_w, nw)
+            linop_w = nothing
+        end
         res_w = _newton_core(nw, dir_w, residual_w, jacobian_w, U0_w;
                              tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
                              verbose = verbose, linsolve = linsolve_w, admissible = admissible_w,
-                             dogleg = use_dogleg, precond_solve = precond_solve)
+                             dogleg = use_dogleg, precond_solve = precond_solve, linop = linop_w)
         Uf = zeros(Float64, n)
         _lift_fields!(Uf, res_w.u, Cmat, ndofs, nind)
         res = NewtonResult(Uf, res_w.converged, res_w.iters, res_w.rnorm, res_w.history)

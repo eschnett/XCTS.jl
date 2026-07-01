@@ -61,7 +61,7 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
                       rstag::Real = 0, linsolve = nothing, admissible = nothing,
                       dogleg::Bool = false, tr_radius0::Real = -1.0, tr_radiusmax::Real = 1.0e6,
                       tr_min::Real = 1.0e-12, tr_maxshrink::Integer = 60, tr_eta::Real = 1.0e-4,
-                      precond_solve = nothing) where {T}
+                      precond_solve = nothing, linop = nothing) where {T}
     isdir = falses(ndofs)
     for d in keys(dirichlet)
         isdir[d] = true
@@ -100,15 +100,27 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
         f = (rnorm^2) / 2
         for k in 1:maxit
             done(rnorm) && return NewtonResult{T}(u, true, k - 1, rnorm, history)
-            J = jacobian(u)
-            Jff = J[free, free]
             rf = R[free]
-            # Newton step δN = -Jff⁻¹ rf: direct LU by default, or the injected
-            # `precond_solve` (ILU-preconditioned GMRES) to avoid the O(N²) LU fill-in.
-            δN = precond_solve === nothing ? (lu(Jff) \ (-rf)) : precond_solve(Jff, -rf)
+            # Free-DOF linear operators at this iterate. Assembled path (`linop === nothing`):
+            # factor `Jff = J[free,free]` once and back the applies/solve with it (bit-identical to
+            # before). Matrix-free path: `linop(u)` supplies `applyJ` (Jff·x), `applyJt` (Jffᵀ·x),
+            # and `newton_solve` (matrix-free GMRES) — no assembled matrix.
+            local aJ, aJt, nsolve
+            if linop === nothing
+                J = jacobian(u)
+                Jff = J[free, free]
+                aJ = x -> Jff * x
+                aJt = x -> transpose(Jff) * x
+                nsolve = rhs -> (precond_solve === nothing ? (lu(Jff) \ rhs) : precond_solve(Jff, rhs))
+            else
+                lo = linop(u)
+                aJ = lo.applyJ; aJt = lo.applyJt; nsolve = lo.newton_solve
+            end
+            # Newton step δN = -Jff⁻¹ rf (direct LU / ILU-GMRES / matrix-free GMRES).
+            δN = nsolve(-rf)
             nN = norm(δN)
-            g = transpose(Jff) * rf             # ∇f on free DOFs = Jᵀr
-            Jg = Jff * g
+            g = aJt(rf)                         # ∇f on free DOFs = Jᵀr
+            Jg = aJ(g)
             gJg = dot(Jg, Jg)
             δC = gJg > 0 ? (-(dot(g, g) / gJg)) * g : zero(g)
             nC = norm(δC)
@@ -127,7 +139,7 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
                 if ok(unew)
                     Rnew = residual(unew)
                     rnew = rn(Rnew)
-                    mδ = (norm(rf + Jff * δ)^2) / 2     # merit model at the trial step
+                    mδ = (norm(rf + aJ(δ))^2) / 2       # merit model at the trial step
                     pred = f - mδ
                     ared = f - (rnew^2) / 2
                     ρ = pred > 0 ? ared / pred : -one(T)

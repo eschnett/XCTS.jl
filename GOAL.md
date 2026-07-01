@@ -17,11 +17,17 @@ initial data.
   outer radius `R2 = Inf` so the outer boundary is i⁰. The non-conforming mortar
   coupling lets the fine near-hole resolution decouple from a coarse far field.
 - **Operators:** HexCGSEM continuous-Galerkin spectral elements.
-- **Linear solver:** assemble the (pointwise-tangent) Jacobian and solve each
-  Newton step with ILU-preconditioned GMRES (`linear = :ilu_gmres`) —
-  resolution-independent inner iterations that avoid the O(N²) direct-LU fill-in
-  memory wall. (Direct sparse LU, `linear = :lu`, is kept for small single-BH
-  validation, where it reaches machine-precision residuals.)
+- **Linear solver:** **matrix-free Newton–Krylov** (`linear = :matrix_free`, the default).
+  Each Newton step applies the coupled Jacobian without assembling it — a forward JVP
+  (ForwardDiff of the residual's pointwise tangent) and adjoint VJP (its transpose), driving
+  GMRES preconditioned by a **sparse low-order-refined (LOR) operator**: a trilinear-`Q1`
+  discretization of the operator's principal part on the GLL collocation nodes (O(DOFs) memory,
+  ILU-factored). This avoids the O((p+1)⁶) assembled-Jacobian memory wall — e.g. p=6 single-BH
+  (~3×10⁵ coupled DOFs) runs in ≈9 GB where the assembled path needs tens of GB. Both
+  `globalization = :linesearch` and `:dogleg` (adjoint-based Cauchy step) work matrix-free.
+  The assembled paths — `linear = :ilu_gmres` (ILU-GMRES) and `:lu` (direct UMFPACK) — are kept
+  for small single-BH validation (`:lu` reaches machine precision); the full Jacobian is
+  assembled only on those paths.
 
 ## Free data ("background") and ansatz
 
