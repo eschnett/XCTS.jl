@@ -234,6 +234,7 @@ function _element_constraint_acc(getfields, refel::ReferenceElement, Jij::Array{
     # Pass 4: constraints + integrate (nodes within the radial window [rmin,rmax];
     # the spectral differentiation above already used all element nodes).
     sumH2 = 0.0; sumM2 = 0.0; vol = 0.0; maxH = 0.0; maxM = 0.0
+    sumH2_uw = 0.0; sumM2_uw = 0.0; ncnt = 0        # UNWEIGHTED (equal-per-node) sums + count
     @inbounds for k in 1:N, j in 1:N, i in 1:N
         r = sqrt(sum(abs2, xnode[i, j, k]))
         (r < rmin || r > rmax) && continue
@@ -246,9 +247,10 @@ function _element_constraint_acc(getfields, refel::ReferenceElement, Jij::Array{
         sumH2 += H^2 * wq
         sumM2 += nM^2 * wq
         vol += wq
+        sumH2_uw += H^2; sumM2_uw += nM^2; ncnt += 1
         maxH = max(maxH, abs(H)); maxM = max(maxM, nM)
     end
-    return (sumH2, sumM2, vol, maxH, maxM)
+    return (sumH2, sumM2, vol, maxH, maxM, sumH2_uw, sumM2_uw, ncnt)
 end
 
 """
@@ -262,18 +264,50 @@ non-conforming/mortar meshes — no hanging-node double count). `source=:solved`
 reconstructs (γ,K) from the coupled solution `U=[ψ;β¹;β²;β³;Q]`; `source=:analytic`
 samples the free data of `m`. Both differentiate the fields by the SAME nodal
 spectral differentiation, so the two are directly comparable on one mesh.
+
+Pass `per_element=true` to additionally return per-element residual fields
+`(; elem_L2_H, elem_L2_M, elem_volume, elem_Linf_H, elem_Linf_M)` (length `Ne`,
+`NaN` on skipped / out-of-window elements) — a physically-meaningful refinement
+indicator. The default (`per_element=false`) return is unchanged.
+
+`weighting` sets how the global L² norms are formed. `:volume` (default) is the
+physical-volume GLL integral `√(∫H²dV/∫dV)`; on the compactified (i⁰) mesh the
+far-field elements carry enormous volume and dominate it, so for adaptivity use
+`:node` (equal weight per collocation node, `√(ΣH²/N)` — the user-suggested,
+geometry-agnostic norm) or `:element` (equal weight per element, mean of the
+element-RMS²). All three exclude i⁰/out-of-window nodes identically; only the
+weighting of the retained nodes differs. `per_element` fields are always the
+element-internal RMS and are unaffected by `weighting`.
 """
 function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, refel::ReferenceElement;
                           source::Symbol = :solved, U = nothing, rmin::Real = 0.0, rmax::Real = Inf,
-                          dof::DofHandler{3} = DofHandler(mesh, refel.p))
+                          dof::DofHandler{3} = DofHandler(mesh, refel.p), per_element::Bool = false,
+                          weighting::Symbol = :volume)
     source in (:solved, :analytic) || throw(ArgumentError("source must be :solved or :analytic"))
     (source === :solved && U === nothing) && throw(ArgumentError("source=:solved needs U"))
+    weighting in (:volume, :node, :element) ||
+        throw(ArgumentError("weighting must be :volume, :node, or :element"))
     N = refel.p + 1
     nl = dof.nlocal
     ndofs = dof.ndofs
     nodes = refel.nodes
     rmn = Float64(rmin); rmx = Float64(rmax)
     sH2 = 0.0; sM2 = 0.0; vol = 0.0; maxH = 0.0; maxM = 0.0; nskip = 0
+    # Alternative (compactification-robust) global weightings, accumulated alongside the
+    # physical-volume integral: `:node` = equal weight per collocation node
+    # (√(ΣH²/N)); `:element` = equal weight per element (mean of element-RMS²). Both
+    # avoid the far-field over-weighting a physical-volume integral suffers on the
+    # compactified (i⁰) mesh.
+    sH2u = 0.0; sM2u = 0.0; ncnt = 0                 # :node
+    sRMSH = 0.0; sRMSM = 0.0; nel = 0                # :element
+    # Per-element residual fields (opt-in refinement indicator). Skipped / out-of-window
+    # elements stay NaN so a driver ignores them; the finite entries reconstruct the
+    # global norms exactly: L2_H == √(Σ elem_L2_H²·elem_volume / Σ elem_volume).
+    eL2H   = per_element ? fill(NaN, mesh.Ne) : Float64[]
+    eL2M   = per_element ? fill(NaN, mesh.Ne) : Float64[]
+    eVol   = per_element ? zeros(mesh.Ne)     : Float64[]
+    eLinfH = per_element ? fill(NaN, mesh.Ne) : Float64[]
+    eLinfM = per_element ? fill(NaN, mesh.Ne) : Float64[]
     # element-node geometry buffers (reused per element)
     Jij = Array{SMatrix{3,3,Float64,9},3}(undef, N, N, N)
     detJ = Array{Float64,3}(undef, N, N, N)
@@ -330,13 +364,34 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
                 return (γ, K)
             end
         end
-        eH2, eM2, ev, eMaxH, eMaxM = _element_constraint_acc(getfields, refel, Jij, detJ, xnode, rmn, rmx, N)
+        eH2, eM2, ev, eMaxH, eMaxM, eH2u, eM2u, ecnt =
+            _element_constraint_acc(getfields, refel, Jij, detJ, xnode, rmn, rmx, N)
         sH2 += eH2; sM2 += eM2; vol += ev
         maxH = max(maxH, eMaxH); maxM = max(maxM, eMaxM)
+        sH2u += eH2u; sM2u += eM2u; ncnt += ecnt
+        if ev > 0
+            sRMSH += eH2 / ev; sRMSM += eM2 / ev; nel += 1
+        end
+        if per_element
+            eVol[e] = ev
+            eL2H[e] = ev > 0 ? sqrt(eH2 / ev) : NaN
+            eL2M[e] = ev > 0 ? sqrt(eM2 / ev) : NaN
+            eLinfH[e] = eMaxH; eLinfM[e] = eMaxM
+        end
     end
     vol > 0 || throw(ArgumentError("constraint_norms: no finite elements in the radial window [$rmn, $rmx]"))
-    return (; L2_H = sqrt(sH2 / vol), Linf_H = maxH, L2_M = sqrt(sM2 / vol), Linf_M = maxM,
+    L2H, L2M = if weighting === :volume
+        (sqrt(sH2 / vol), sqrt(sM2 / vol))
+    elseif weighting === :node
+        (sqrt(sH2u / ncnt), sqrt(sM2u / ncnt))
+    else # :element
+        (sqrt(sRMSH / nel), sqrt(sRMSM / nel))
+    end
+    base = (; L2_H = L2H, Linf_H = maxH, L2_M = L2M, Linf_M = maxM,
             volume = vol, n_elements_skipped = nskip)
+    return per_element ?
+        merge(base, (; elem_L2_H = eL2H, elem_L2_M = eL2M, elem_volume = eVol,
+                     elem_Linf_H = eLinfH, elem_Linf_M = eLinfM)) : base
 end
 
 """

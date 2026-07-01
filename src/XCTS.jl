@@ -29,6 +29,9 @@ spatial infinity i⁰. See `GOAL.md` for the supported configuration.
 * `adm.jl`         — `adm_quantities`: ADM mass, linear & angular momentum by an i⁰ surface integral.
 * `transfer.jl`    — `transfer_solution`: mesh-to-mesh warm-start transfer of a solved field
                      vector via the shared patch structure (continuation across topology change).
+* `adaptive.jl`    — `solve_xcts_adaptive`: convergence-driven mesh adaptation (spectral-decay +
+                     constraint indicators, per-region h / global-p refinement, quality guard,
+                     transfer warm-start) that automates the choice of mesh parameters.
 """
 module XCTS
 
@@ -40,6 +43,7 @@ include("coupled.jl")
 include("constraints.jl")
 include("adm.jl")
 include("transfer.jl")
+include("adaptive.jl")
 
 export NewtonResult
 export SuperposedKerrSchild, SuperposedKerrSchildSpEC, ConformalSlice
@@ -53,5 +57,6 @@ export christoffel_from_fields, ricci_from_fields, hamiltonian_from_fields, mome
 export hamiltonian_constraint, momentum_constraint, constraint_norms, constraint_norms_exact
 export adm_quantities
 export transfer_solution
+export solve_xcts_adaptive
 
 end # module XCTS

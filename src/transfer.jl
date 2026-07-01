@@ -40,18 +40,26 @@ prefer the verbatim copy there, as it is cheaper. The analytic-`m_new` backgroun
 a safety net for the rare case of a genuine patch-SET mismatch (a touching↔gap regime
 crossing, which the continuation avoids by staying in the touching regime); it should not fire
 in normal use.
+
+The positional `refel` is the NEW mesh's reference element (degree `p_new`). For an adaptive
+`p`-refinement step (the old solution is degree `p_old ≠ p_new`), pass the old degree's
+reference element as the `refel_old` keyword: the old element field is then gathered and
+interpolated at its own degree while the new DOF coordinates use `refel`. `refel_old` defaults
+to `refel` (equal degree), so existing equal-`p` callers are unaffected. Combined with the
+patch-fraction map this covers all adaptive moves: `h`-refinement (mesh knobs change, same `p`),
+`p`-refinement (same mesh, degree changes), or both at once.
 """
 function transfer_solution(U_old::AbstractVector, dof_old::DofHandler{3}, mesh_old::Mesh{3},
                            dof_new::DofHandler{3}, mesh_new::Mesh{3}, refel::ReferenceElement,
-                           m_new::AbstractMetric)
+                           m_new::AbstractMetric; refel_old::ReferenceElement = refel)
     nd_new = dof_new.ndofs
     nd_old = dof_old.ndofs
-    nl = dof_old.nlocal
-    N = refel.p + 1
+    nl_old = dof_old.nlocal
+    N_old = refel_old.p + 1
     npatch_old = length(mesh_old.patch_desc)
-    coords = dof_coords(dof_new, mesh_new, refel)
+    coords = dof_coords(dof_new, mesh_new, refel)         # NEW DOF coords at degree p_new
     U_new = zeros(Float64, NF * nd_new)
-    ue = Array{Float64, 3}(undef, N, N, N)
+    ue = Array{Float64, 3}(undef, N_old, N_old, N_old)    # OLD element field buffer (degree p_old)
     @inbounds for g in 1:nd_new
         x = coords[g]
         if !all(isfinite, x)                        # i⁰ node → compactified flat seed (ψ=1, Q=1, β=0)
@@ -71,10 +79,10 @@ function transfer_solution(U_old::AbstractVector, dof_old::DofHandler{3}, mesh_o
         ξp = global_to_patch(mesh_new.patch_desc[pidx], xv)   # patch-fractional coords in NEW patch
         e, ξ = locate_element_in_patch(mesh_old, pidx, ξp)    # SAME fractional coords, OLD mesh
         for f in 1:NF
-            for nd in 1:nl
+            for nd in 1:nl_old
                 ue[nd] = U_old[(f - 1) * nd_old + dof_old.local2global[nd, e]]
             end
-            U_new[(f - 1) * nd_new + g] = tensor_interp(ue, ξ[1], ξ[2], ξ[3], refel.nodes)
+            U_new[(f - 1) * nd_new + g] = tensor_interp(ue, ξ[1], ξ[2], ξ[3], refel_old.nodes)
         end
     end
     return U_new

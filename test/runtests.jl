@@ -17,4 +17,6 @@ end
     include("test_binary.jl")
     _section("test_constraints.jl")
     include("test_constraints.jl")
+    _section("test_adaptive.jl")
+    include("test_adaptive.jl")
 end

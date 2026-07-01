@@ -103,6 +103,32 @@ end
         @test isfinite(cs.L2_M) && cs.L2_M ≥ 0
         @test cs.n_elements_skipped ≥ 1
         @test cs.L2_H < 0.5
+
+        # per-element residual field: default return unchanged; finite entries
+        # reconstruct the global norms exactly.
+        pe = constraint_norms(m, mesh, refel; source = :solved, U = sol.U, dof = dof, per_element = true)
+        @test pe.L2_H == cs.L2_H && pe.Linf_H == cs.Linf_H       # global path bit-identical
+        @test length(pe.elem_L2_H) == mesh.Ne
+        fin = .!isnan.(pe.elem_L2_H)
+        @test count(fin) == mesh.Ne - cs.n_elements_skipped
+        recon = sqrt(sum(pe.elem_L2_H[fin] .^ 2 .* pe.elem_volume[fin]) / sum(pe.elem_volume[fin]))
+        @test isapprox(recon, cs.L2_H; rtol = 1e-12)
+        @test maximum(filter(!isnan, pe.elem_Linf_H)) == cs.Linf_H
+
+        # compactification-robust weightings: :volume is the bit-identical default;
+        # :node / :element are equal-per-node / equal-per-element (finite, Linf shared).
+        cv = constraint_norms(m, mesh, refel; source = :solved, U = sol.U, dof = dof, weighting = :volume)
+        cn = constraint_norms(m, mesh, refel; source = :solved, U = sol.U, dof = dof, weighting = :node)
+        ck = constraint_norms(m, mesh, refel; source = :solved, U = sol.U, dof = dof, weighting = :element)
+        @test cv.L2_H == cs.L2_H                                  # :volume ≡ default
+        @test isfinite(cn.L2_H) && cn.L2_H > 0
+        @test isfinite(ck.L2_H) && ck.L2_H > 0
+        @test cn.Linf_H == cs.Linf_H == ck.Linf_H                 # Linf weighting-independent
+        # equal-per-node vs equal-per-element node-count reconstruction
+        recon_node = sqrt(sum(pe.elem_L2_H[fin] .^ 2) / count(fin))  # ≈ :element (uniform p)
+        @test isapprox(recon_node, ck.L2_H; rtol = 1e-12)
+        @test_throws ArgumentError constraint_norms(m, mesh, refel; source = :solved, U = sol.U,
+                                                    dof = dof, weighting = :bogus)
     end
 
     @testset "ADM mass & angular momentum (analytic Kerr)" begin
