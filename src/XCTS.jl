@@ -26,7 +26,9 @@ spatial infinity i⁰. See `GOAL.md` for the supported configuration.
                      solved data) via the `ApparentHorizonFinder` / `KorzynskiSpin`
                      adapters.
 * `constraints.jl` — independent ADM Hamiltonian/momentum constraint evaluation.
-* `adm.jl`         — `adm_quantities`: ADM mass & spin by an i⁰ surface integral.
+* `adm.jl`         — `adm_quantities`: ADM mass, linear & angular momentum by an i⁰ surface integral.
+* `transfer.jl`    — `transfer_solution`: mesh-to-mesh warm-start transfer of a solved field
+                     vector via the shared patch structure (continuation across topology change).
 """
 module XCTS
 
@@ -37,6 +39,7 @@ include("diagnostics.jl")
 include("coupled.jl")
 include("constraints.jl")
 include("adm.jl")
+include("transfer.jl")
 
 export NewtonResult
 export SuperposedKerrSchild, SuperposedKerrSchildSpEC, ConformalSlice
@@ -49,5 +52,6 @@ export solve_xcts, assemble_coupled_residual, assemble_coupled_jacobian_tangent
 export christoffel_from_fields, ricci_from_fields, hamiltonian_from_fields, momentum_from_fields
 export hamiltonian_constraint, momentum_constraint, constraint_norms, constraint_norms_exact
 export adm_quantities
+export transfer_solution
 
 end # module XCTS

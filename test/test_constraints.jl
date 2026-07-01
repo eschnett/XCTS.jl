@@ -10,9 +10,11 @@
 using Test
 using XCTS
 using SpacetimeMetrics: KerrSchild, ddmetric, SpatialRicciScalar
-using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh, is_conforming
-using HexCGSEM: ReferenceElement, DofHandler, build_constraints
+using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh,
+                 make_asymmetric_two_hole_ball_mortar_mesh, is_conforming
+using HexCGSEM: ReferenceElement, DofHandler, build_constraints, dof_coords
 using StaticArrays: SVector, SArray
+using LinearAlgebra: normalize
 using LinearAlgebra: norm
 
 # analytic spatial derivatives of γ on the t=0 slice, from SpacetimeMetrics.ddmetric
@@ -109,7 +111,75 @@ end
             @test isapprox(q.M_ADM, M; atol = 1e-3)              # M_ADM = M
             @test isapprox(q.J_ADM[3], M * a; atol = 1e-3)       # J_z = M a
             @test abs(q.J_ADM[1]) < 1e-3 && abs(q.J_ADM[2]) < 1e-3
+            @test all(abs.(q.P_ADM) .< 1e-3)                     # at rest ⇒ P = 0
         end
+    end
+
+    @testset "ADM linear momentum (boosted Kerr-Schild)" begin
+        M = 1.0
+        # physical velocity v ⇒ P_ADM ≈ M γ v and M_ADM ≈ M γ (the boosted-frame energy).
+        for v in (SVector(0.2, 0.0, 0.0), SVector(0.1, -0.15, 0.05))
+            γ = 1 / sqrt(1 - sum(abs2, v))
+            q = adm_quantities(SuperposedKerrSchild([(mass = M, velocity = v)]); R = 80.0)
+            @test isapprox(q.P_ADM, M * γ * v; atol = 2e-3)
+            @test isapprox(q.M_ADM, M * γ; atol = 2e-3)
+        end
+    end
+
+    @testset "ADM angular momentum with tilted spin direction" begin
+        M, a = 1.0, 0.6
+        # a 3-vector spin aligns J_ADM with the spin axis, |J| = M|a|, leaving P_ADM = 0.
+        for ax in (SVector(1.0, 0.0, 0.0), SVector(0.0, 1.0, 0.0),
+                   SVector(0.0, 0.0, 1.0), normalize(SVector(1.0, 1.0, 1.0)))
+            q = adm_quantities(SuperposedKerrSchild([(mass = M, spin = a * ax)]); R = 80.0)
+            @test isapprox(q.J_ADM, M * a * ax; atol = 2e-3)
+            @test all(abs.(q.P_ADM) .< 2e-3)
+        end
+        # scalar spin (back-compatible) is identical to the +z 3-vector spin.
+        qs = adm_quantities(SuperposedKerrSchild([(mass = M, spin = a)]); R = 80.0)
+        qv = adm_quantities(SuperposedKerrSchild([(mass = M, spin = SVector(0.0, 0.0, a))]); R = 80.0)
+        @test isapprox(qs.J_ADM, qv.J_ADM; atol = 1e-10)
+    end
+
+    @testset "mesh-to-mesh solution transfer" begin
+        p = 2
+        refel = ReferenceElement(Float64, p)
+        m = SuperposedKerrSchild([(mass = 0.5, position = (-2.0, 0.0, 0.0)),
+                                  (mass = 0.5, position = ( 2.0, 0.0, 0.0))])
+        mk(Mf) = make_asymmetric_two_hole_ball_mortar_mesh(Float64, 1.0, 1.0, Inf, -2.0, 2.0, 2;
+                     L = 2.0, A_in = 8.0, M_f = Mf, M_h = 1, M_i = 1, M_s = 1,
+                     inner_bc = :dirichlet, outer_bc = :dirichlet)
+        # a bounded smooth synthetic 5-field vector (ψ, β¹, β², β³, Q), i⁰ at the flat seed.
+        function synthU(dof, mesh)
+            NF = 5
+            coords = dof_coords(dof, mesh, refel)
+            U = zeros(NF * dof.ndofs)
+            for g in 1:dof.ndofs
+                x = coords[g]
+                if all(isfinite, x)
+                    b = (1.0 + 0.3 * sin(0.2x[1]) * cos(0.1x[2]), 0.05 * sin(0.1x[1]),
+                         -0.04 * cos(0.1x[2]), 0.03 * sin(0.1x[3]), 1.0 + 0.1 * cos(0.1x[1]))
+                    for f in 1:NF
+                        U[(f - 1) * dof.ndofs + g] = b[f]
+                    end
+                else
+                    U[g] = 1.0
+                    U[4 * dof.ndofs + g] = 1.0
+                end
+            end
+            return U
+        end
+        mesh = mk(2); dof = DofHandler(mesh, p)
+        U = synthU(dof, mesh)
+        # identity: transfer onto the same mesh reproduces U to machine precision.
+        Ui = transfer_solution(U, dof, mesh, dof, mesh, refel, m)
+        @test maximum(abs.(Ui .- U)) < 1e-10
+        # resolution change (different topology): finite and bounded — a smooth seed, no jump.
+        mesh2 = mk(4); dof2 = DofHandler(mesh2, p)
+        @test dof2.ndofs != dof.ndofs
+        U2 = transfer_solution(U, dof, mesh, dof2, mesh2, refel, m)
+        @test all(isfinite, U2)
+        @test maximum(abs.(U2)) ≤ 1.1 * maximum(abs.(U))      # interpolant of a bounded field stays bounded
     end
 
     @testset "SpEC conformal-data superposition variant" begin

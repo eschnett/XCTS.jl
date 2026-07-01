@@ -43,17 +43,22 @@ initial data.
 
 ## Boundary conditions
 
-- **Inner (excision) — SpEC isolated-horizon conditions** placing the apparent
-  horizon on the excision sphere:
-  - ψ: the Cook–Pfeiffer θ = 0 apparent-horizon Robin condition (`horizon_bc`).
+- **Inner (excision) — SpEC isolated-horizon conditions (Cook–Pfeiffer 2004)** placing
+  the apparent horizon on the excision sphere:
+  - ψ: the θ = 0 apparent-horizon Robin condition (CP Eq. 48), evaluated with the
+    **solved** extrinsic curvature (J̃ = h̃ⁱʲKᵢⱼ from Ã = (ψ⁷/2Q)L̃β), so the excision is a
+    MOTS of the *solution* — nonlinear and coupled to β,ψ,Q (`horizon_bc`).
   - shift: the no-shear condition βⁱ = α s̃ⁱ + β∥ⁱ, with normal part β⊥ = α
-    (Killing/isolated horizon at rest) and tangential part
-    β∥ = Ω₀ (ẑ × (x − COM)) [orbital corotation] + Ω_spin (â × (x − c))
-    [intrinsic spin] — a conformal-Killing (shear-free) rotation of the round
-    excision sphere (`shift_bc`).
-  - lapse: Dirichlet, Q = αψ pinned to the background (the gauge choice).
-- **Outer (i⁰):** Dirichlet ψ = 1, βⁱ = 0, Q = 1 (asymptotic flatness, placed
-  exactly by the compactified mesh).
+    (Killing/isolated horizon at rest) and tangential part β∥ = Ω_spin (â × (x − c))
+    [intrinsic spin] — a conformal-Killing (shear-free) rotation of the round excision
+    sphere (`shift_bc`). No orbital-corotation term (see the outer/frame note below).
+  - lapse: **Neumann ∂_s(αψ) = 0** (CP Eq. 59; `lapse_bc = :neumann`, the default), so the
+    lapse responds to the companion; `:dirichlet` (pin to background) is also available.
+- **Outer (i⁰):** Dirichlet ψ = 1, βⁱ = 0, Q = 1 — the asymptotically-INERTIAL frame.
+  SpEC's corotating outer shift βⁱ → (Ω₀ × r)ⁱ diverges at i⁰ and is not representable
+  under compactification; orbital motion is instead carried by per-hole boost velocities.
+  (`orbital_omega` is deprecated/ignored.) Asymptotic flatness is placed exactly by the
+  compactified mesh.
 
 ## Accuracy and diagnostics
 
@@ -62,8 +67,9 @@ initial data.
   10⁻¹⁰.
 - Measure the ADM constraints (independently evaluated, `constraints.jl`) to
   ensure correctness.
-- Report the ADM mass and spin (`adm_quantities`, surface integral at i⁰) and the
-  masses and spins of the individual black holes (`horizon_quantities`). Note that
+- Report the ADM mass, linear momentum, and angular momentum (`adm_quantities`,
+  surface integral at i⁰) and the masses and spins of the individual black holes
+  (`horizon_quantities`). Note that
   M_ADM < M_AH (single or common horizon) or M_ADM < M_AH1 + M_AH2 is physically
   possible because the binding energy is negative.
 

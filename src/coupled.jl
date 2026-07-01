@@ -535,6 +535,7 @@ stays Dirichlet to the background at the excision (the gauge choice).
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
                     horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
+                    lapse_bc::Symbol = :neumann,
                     spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
                     orbital_omega::Real = 0.0, orbital_axis = SVector(0.0, 0.0, 1.0),
                     orbital_center = nothing,
@@ -546,6 +547,11 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
+    orbital_omega != 0 && @warn "solve_xcts: `orbital_omega` is deprecated and IGNORED. The " *
+        "compactified-i⁰ domain uses the asymptotically-inertial frame (β→0 at i⁰), in which a " *
+        "global corotation (SpEC's β→Ω₀×r) is not representable. Supply orbital motion via per-hole " *
+        "boost velocities instead; use `spin_omega` for intrinsic horizon spin." maxlog=1
+
     refel = ReferenceElement(Float64, p)
     qr = QuadratureRule(refel, q)
     tq = TensorQuadrature(refel, qr, Val(3))
@@ -576,27 +582,35 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     coords = dof_coords(dof, mesh, refel)
     finite = [all(isfinite, x) for x in coords]
 
-    # Apparent-horizon (Cook–Pfeiffer θ=0) Robin BC on the ψ-block at the excision
-    # faces (background-K geometry; β,Q remain Dirichlet to that background). The
-    # boundary load is added to the ψ rows of the residual; the reaction (ψ-only,
-    # since K is background) is embedded into the (ψ,ψ) Jacobian block below.
+    # Apparent-horizon (Cook–Pfeiffer Eq. 48, θ=0) Robin BC on the ψ-block at the excision
+    # faces, using the SOLVED extrinsic curvature: J̃ = h̃ⁱʲKᵢⱼ with Kᵢⱼ from the solved
+    # Ã = (ψ⁷/2Q)L̃β (the H̃ term stays background — γ̃ is fixed free data). The boundary load
+    # is added to the ψ rows of the residual; its Jacobian couples the ψ-rows to the element's
+    # (ψ,β,Q) DOFs (J̃ depends on ∂β) and is added to the full Jacobian below. At convergence the
+    # excision is a true MOTS of the constructed solution (Θ→0), unlike the frozen-background BC.
     hcache = horizon_bc ?
         (horizon_centers === nothing ?
-            horizon_bc_cache(m, dof, mesh, refel, qr; tags = inner_tags) :
-            horizon_bc_cache(m, dof, mesh, refel, qr; centers = horizon_centers, tags = inner_tags)) :
+            horizon_solved_cache(m, dof, mesh, refel, qr; tags = inner_tags) :
+            horizon_solved_cache(m, dof, mesh, refel, qr; centers = horizon_centers, tags = inner_tags)) :
         nothing
 
     # No-shear (Killing-horizon) shift BC: replace the inner β Dirichlet with the
     # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + v∥^i — normal part β⊥ = α = Q/ψ
     # (s̃ = background conformal unit normal); shear-free tangential part
-    #   v∥ = Ω_spin (â × (x−c))   [intrinsic spin, about each hole centre c]
-    #      + Ω₀ (n̂₀ × (x−COM))    [orbital corotation, about the binary COM]
-    # both rigid rotations of the round excision sphere (conformal Killing ⇒ no shear).
-    # The Kerr-Schild horizon satisfies β⊥ = α exactly (at r=2M), so a horizon-fitted
-    # non-rotating (Ω_spin=Ω₀=0) solve recovers the background. v∥ is field-independent,
-    # so the constraint enters only the residual (the Jacobian rows are the (ψ,Q)-coupled
-    # ∂/∂β,∂/∂Q,∂/∂ψ of β^i − (Q/ψ³)s̃^i; v∥ drops out). For an orbiting binary Ω₀ is the
-    # orbital angular velocity and COM the mass-weighted hole centroid (= origin here).
+    #   v∥ = Ω_spin (â × (x−c))   [intrinsic horizon spin, about each hole centre c]
+    # a rigid rotation of the round excision sphere (conformal Killing ⇒ no shear). The
+    # Kerr-Schild horizon satisfies β⊥ = α exactly (at r=2M), so a horizon-fitted non-rotating
+    # (Ω_spin=0) solve recovers the background. v∥ is field-independent, so the constraint enters
+    # only the residual (the Jacobian rows are the (ψ,Q)-coupled ∂/∂β,∂/∂Q,∂/∂ψ of β^i−(Q/ψ³)s̃^i;
+    # v∥ drops out).
+    #
+    # NOTE: there is NO orbital-corotation (Ω₀ × (x−COM)) term. The domain is compactified to i⁰
+    # where the shift must vanish (β→0) — the asymptotically-INERTIAL frame — so a global frame
+    # rotation (SpEC's β→Ω₀×r at a finite outer boundary, Cook–Pfeiffer Eq. 16b) is not
+    # representable. Orbital motion is instead supplied through per-hole boost velocities (the
+    # holes carry physical momentum in the inertial frame). `orbital_omega` is deprecated/ignored
+    # (see the warning in the signature). `spin_omega` is kept: intrinsic horizon spin is
+    # consistent in the inertial frame (the horizon generators rotate relative to infinity).
     shift_g = Int[]
     shift_s = SVector{3, Float64}[]
     shift_vtan = SVector{3, Float64}[]
@@ -604,25 +618,21 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         cs = horizon_centers === nothing ? _default_centers(m) :
              [SVector{3, Float64}(c) for c in horizon_centers]
         â = SVector{3, Float64}(spin_axis); â = â / sqrt(dot(â, â))            # unit spin axis
-        n̂₀ = SVector{3, Float64}(orbital_axis); n̂₀ = n̂₀ / sqrt(dot(n̂₀, n̂₀))    # unit orbital axis
-        com = orbital_center === nothing ? sum(cs) / length(cs) : SVector{3, Float64}(orbital_center)
-        Ωs = Float64(spin_omega); Ω₀ = Float64(orbital_omega)
+        Ωs = Float64(spin_omega)
         for g in boundary_dofs(dof, mesh; tags = inner_tags)
             c = _nearest_center(coords[g], cs)
             x = SVector{3, Float64}(coords[g][1], coords[g][2], coords[g][3])
             rs = x - c                              # about the hole centre (spin)
-            ro = x - com                            # about the binary COM (orbit)
             ξs = SVector(â[2] * rs[3] - â[3] * rs[2], â[3] * rs[1] - â[1] * rs[3], â[1] * rs[2] - â[2] * rs[1])
-            ξo = SVector(n̂₀[2] * ro[3] - n̂₀[3] * ro[2], n̂₀[3] * ro[1] - n̂₀[1] * ro[3], n̂₀[1] * ro[2] - n̂₀[2] * ro[1])
             push!(shift_g, g)
             push!(shift_s, _conformal_unit_normal(m, coords[g], c))
-            push!(shift_vtan, Ωs * ξs + Ω₀ * ξo)
+            push!(shift_vtan, Ωs * ξs)
         end
     end
 
     function residual(U)
         R = assemble_coupled_residual(U, dof, mesh, tq, w, Ji, P)
-        horizon_bc && (@views R[1:ndofs] .+= horizon_bc_load(hcache, U[1:ndofs]))
+        horizon_bc && (@views R[1:ndofs] .+= horizon_solved_load(hcache, U, ndofs))
         if shift_bc
             @inbounds for (k, g) in enumerate(shift_g)
                 c = U[4 * ndofs + g] / U[g]^3        # Q/ψ³
@@ -636,9 +646,17 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     end
 
     dir = Dict{Int, Float64}()
-    # ψ (field 1) is free under the horizon Robin BC; β (2,3,4) under the no-shear shift
-    # BC; the rest (incl. the lapse Q = field 5) keep Dirichlet-to-background at the excision.
-    innerfields = Tuple(f for f in 1:NF if !(horizon_bc && f == 1) && !(shift_bc && 2 <= f <= 4))
+    # ψ (field 1) is free under the horizon Robin BC; β (2,3,4) under the no-shear shift BC; the
+    # lapse Q (field 5) under `lapse_bc`: `:neumann` (default, Cook–Pfeiffer Eq. 59) leaves Q
+    # un-pinned so the natural zero-flux ∂_s(αψ)=0 holds and the lapse can respond to the
+    # companion's tidal field; `:dirichlet` pins Q to the background (exact for a single hole,
+    # but ties the binary lapse to the unphysical superposed background). Anything not excised
+    # here keeps Dirichlet-to-background at the excision.
+    lapse_bc in (:neumann, :dirichlet) ||
+        throw(ArgumentError("lapse_bc must be :neumann or :dirichlet, got :$lapse_bc"))
+    neumann_lapse = horizon_bc && lapse_bc === :neumann
+    innerfields = Tuple(f for f in 1:NF
+                        if !(horizon_bc && f == 1) && !(shift_bc && 2 <= f <= 4) && !(neumann_lapse && f == 5))
     for g in boundary_dofs(dof, mesh; tags = inner_tags)
         fields = _exact_fields(m, coords[g])
         for f in innerfields
@@ -701,11 +719,12 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
     linsolve = (KJ, b) -> _full_lin(KJ, b, zerodir, n)
 
-    # Add the ψ-block apparent-horizon boundary reaction to the assembled Jacobian,
-    # consistent with the residual's boundary load (ψ-only — K is background geometry).
+    # Add the apparent-horizon boundary Jacobian to the assembled Jacobian, consistent with the
+    # residual's boundary load. With the SOLVED-K BC this couples the ψ-rows to the element's
+    # (ψ,β,Q) DOFs (J̃ depends on ∂β), not just (ψ,ψ).
     if horizon_bc
         base_jac = jacobian
-        jacobian = U -> base_jac(U) + _embed_block(horizon_bc_reaction(hcache, U[1:ndofs]), n, 0)
+        jacobian = U -> base_jac(U) + horizon_solved_jac(hcache, U, ndofs, n)
     end
 
     # Replace the excision β rows of the assembled Jacobian with the Killing-horizon

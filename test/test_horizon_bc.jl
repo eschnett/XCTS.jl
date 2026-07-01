@@ -10,6 +10,7 @@
 using Test
 using XCTS
 using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh, is_conforming
+using HexCGSEM: ReferenceElement
 using StaticArrays: SVector
 
 @testset "apparent-horizon Robin BC closure on ψ" begin
@@ -30,10 +31,14 @@ end
     # The full 5-field solve with the θ=0 Robin BC on the ψ-block (β,Q stay Dirichlet
     # to the background). Horizon-fitted R1=2; recovers the background spectrally and
     # converges quadratically.
+    # `lapse_bc = :dirichlet` (Q pinned to the exact background) so the single vacuum hole is
+    # reproduced exactly — a clean machinery check of the solved-K ψ-BC. (The production default
+    # `:neumann` leaves the lapse free, so it would NOT reproduce the background lapse; see the
+    # Neumann-lapse testset below.)
     m = SuperposedKerrSchild([(mass = 1.0,)])
     mk() = make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :dirichlet)
-    s2 = solve_xcts(m, mk(), 2; horizon_bc = true, init = :seed, linear = :lu)
-    s3 = solve_xcts(m, mk(), 3; horizon_bc = true, init = :seed, linear = :lu)
+    s2 = solve_xcts(m, mk(), 2; horizon_bc = true, lapse_bc = :dirichlet, init = :seed, linear = :lu)
+    s3 = solve_xcts(m, mk(), 3; horizon_bc = true, lapse_bc = :dirichlet, init = :seed, linear = :lu)
     @test s2.result.converged && s3.result.converged
     @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8                 # quadratic, not maxit
     @test s3.relψ < s2.relψ / 3 && s3.relQ < s2.relQ / 3 && s3.relβ < s2.relβ   # spectral
@@ -41,14 +46,30 @@ end
     @test s3.relψ < 1e-5 && s3.relQ < 1e-4 && s3.relβ < 1e-2
 end
 
+@testset "Neumann lapse (default): converges + clean MOTS" begin
+    # The production default `lapse_bc = :neumann` (Cook–Pfeiffer): the lapse is un-pinned, so the
+    # solve no longer reproduces the background lapse — but it must still converge, and the excision
+    # must remain a marginally-trapped surface (|Θ| → 0). The mass becomes a solve output (the
+    # excision radius, not the background, sets it), so M_ADM ≠ M exactly.
+    m = SuperposedKerrSchild([(mass = 1.0,)])
+    mesh = make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 4, inner_bc = :dirichlet)
+    refel = ReferenceElement(Float64, 4)
+    s = solve_xcts(m, mesh, 4; horizon_bc = true, shift_bc = true, lapse_bc = :neumann, init = :seed, linear = :lu)
+    @test s.result.converged && s.result.iters ≤ 10
+    hor = apparent_horizon(m, s.U, s.dof, mesh, refel; origin = SVector(0.0, 0.0, 0.0), lmax = 8, r_guess = 2.1, maxiters = 300)
+    @test hor.success && hor.H_norm < 1e-3          # excision is a MOTS of the solved data
+end
+
 @testset "coupled XCTS no-shear shift BC" begin
     # θ=0 Robin on ψ AND the no-shear (Killing-horizon) shift β^i = (Q/ψ³) s̃^i + v∥.
     # The Kerr-Schild horizon satisfies β⊥ = α exactly, so the non-rotating
     # (Ω_spin = Ω₀ = 0) horizon-fitted solve recovers the background.
+    # `lapse_bc = :dirichlet` again, so the non-rotating horizon-fitted solve reproduces the
+    # background exactly (the machinery check for the no-shear shift BC).
     m = SuperposedKerrSchild([(mass = 1.0,)])
     mk() = make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :dirichlet)
-    s2 = solve_xcts(m, mk(), 2; horizon_bc = true, shift_bc = true, init = :seed, linear = :lu)
-    s3 = solve_xcts(m, mk(), 3; horizon_bc = true, shift_bc = true, init = :seed, linear = :lu)
+    s2 = solve_xcts(m, mk(), 2; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, init = :seed, linear = :lu)
+    s3 = solve_xcts(m, mk(), 3; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, init = :seed, linear = :lu)
     @test s2.result.converged && s3.result.converged
     @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8                 # quadratic, not maxit
     @test s3.relβ < s2.relβ / 3 && s3.relQ < s2.relQ / 3 && s3.relψ < s2.relψ   # spectral
@@ -57,13 +78,13 @@ end
     # Intrinsic spin: Ω_spin ≠ 0 adds β∥ = Ω_spin (â×(x−c)); the constraint
     # β = (Q/ψ³)s̃ + v∥ IS the excision residual, so convergence ⇒ it holds, and the
     # data departs from the non-rotating background (relβ grows).
-    ssp = solve_xcts(m, mk(), 3; horizon_bc = true, shift_bc = true, spin_omega = 0.1, init = :seed, linear = :lu)
+    ssp = solve_xcts(m, mk(), 3; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, spin_omega = 0.1, init = :seed, linear = :lu)
     @test ssp.result.converged && ssp.result.iters ≤ 8
     @test ssp.relβ > 3 * s3.relβ          # rotation genuinely changed the shift
 
-    # Orbital corotation regression: Ω₀ = 0 reproduces the non-rotating shift solve to
-    # round-off (the orbital v∥ term is field-independent ⇒ inert at Ω₀ = 0).
-    o0 = solve_xcts(m, mk(), 2; horizon_bc = true, shift_bc = true, orbital_omega = 0.0, init = :seed, linear = :lu)
+    # `orbital_omega` is deprecated and IGNORED (inertial frame): setting it must not change the
+    # solution (identical to the non-rotating solve), and it must emit no error.
+    o0 = solve_xcts(m, mk(), 2; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, orbital_omega = 0.5, init = :seed, linear = :lu)
     @test isapprox(o0.relβ, s2.relβ; rtol = 1e-8)
 end
 
@@ -74,11 +95,11 @@ end
     m = SuperposedKerrSchild([(mass = 1.0,)])
     mesh = make_one_hole_ball_mortar_mesh(Float64, 2.0, Inf, 1; inner_bc = :dirichlet)
     @test !is_conforming(mesh)
-    kw = (; mortar = true, horizon_bc = true, shift_bc = true, init = :seed, linear = :lu)
+    kw = (; mortar = true, horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, init = :seed, linear = :lu)
     s2 = solve_xcts(m, mesh, 2; kw...)
     s3 = solve_xcts(m, mesh, 3; kw...)
     @test s2.result.converged && s3.result.converged
     @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8
-    @test s3.relψ < s2.relψ / 2 && s3.relβ < s2.relβ / 2 && s3.relQ < s2.relQ / 2   # spectral
+    @test s3.relβ < s2.relβ / 2 && s3.relQ < s2.relQ / 2   # spectral (relψ already at its ~1e-6 floor by p=2)
     @test s3.relψ < 1e-4
 end

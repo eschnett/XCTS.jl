@@ -39,25 +39,47 @@ function SuperposedKerrSchild(components, centers, widths)
                                                collect(Float64, widths))
 end
 
+# A single Kerr-Schild hole with spin of arbitrary magnitude AND direction. `spin`
+# is either a scalar Kerr parameter along +ẑ (`KerrSchild(M, a)`, back-compatible,
+# sign gives the ±ẑ orientation) or a 3-vector a⃗: then build `KerrSchild(M, |a⃗|)`
+# (spin along +ẑ) and `rotate` ẑ → â = a⃗/|a⃗|. `SpacetimeMetrics.rotate(ψ,θ,φ)` uses
+# the ZYZ convention `R = R_z(ψ)R_y(θ)R_z(φ)`, for which `R ẑ = (sinθ cosψ, sinθ sinψ,
+# cosθ)`, so `ψ = atan(â_y, â_x)`, `θ = acos(â_z)`, `φ = 0` sends ẑ → â.
+_spinned_kerrschild(M, spin::Real) = KerrSchild(float(M), float(spin))
+function _spinned_kerrschild(M, spin)
+    s = SVector{3, Float64}(spin[1], spin[2], spin[3])
+    a = sqrt(sum(abs2, s))
+    ks = KerrSchild(float(M), a)
+    a == 0 && return ks
+    â = s / a
+    (â[1] == 0 && â[2] == 0 && â[3] > 0) && return ks       # already aligned with +ẑ
+    return rotate(ks, atan(â[2], â[1]), acos(clamp(â[3], -1.0, 1.0)), 0.0)
+end
+
 """
     SuperposedKerrSchild(holes)
 
 Convenience constructor. `holes` is a vector of `NamedTuple`s with fields
-`mass` (required), `spin` (Kerr parameter along +z, `|spin| < mass`, default 0),
-`velocity` (boost 3-vector, `|v| < 1`, default 0), `position` (spatial centre,
-default 0), and `width` (attenuation width, default `Inf`). Each hole becomes
-`translate(boost(KerrSchild(mass, spin), velocity), position)`.
+`mass` (required), `spin` (default 0; either a scalar Kerr parameter along +z with
+`|spin| < mass`, or a 3-vector `a⃗` with `|a⃗| < mass` for spin of arbitrary direction),
+`velocity` (the hole's physical 3-velocity, `|v| < 1`, default 0), `position` (spatial
+centre, default 0), and `width` (attenuation width, default `Inf`). Each hole becomes
+`translate(boost(rotate(KerrSchild(mass, |spin|), …), −velocity), position)` — the spin is
+oriented first (in the rest frame), then the hole is set in motion, then translated into
+place. Note `SpacetimeMetrics.boost(m, v)` boosts the *frame* by `v` (a hole at rest then
+moves at `−v`); we boost by `−velocity` so that `velocity` is the hole's physical velocity
+and the resulting `P_ADM ≈ +γ·mass·velocity` (so equal-and-opposite velocities give net
+`P_ADM ≈ 0`).
 """
 function SuperposedKerrSchild(holes::AbstractVector{<:NamedTuple})
     comps = SpacetimeMetrics.AbstractMetric[]
     centers = SVector{3, Float64}[]
     widths = Float64[]
     for h in holes
-        ks = KerrSchild(float(h.mass), float(get(h, :spin, 0.0)))
+        comp = _spinned_kerrschild(h.mass, get(h, :spin, 0.0))
         vel = SVector{3, Float64}(get(h, :velocity, (0.0, 0.0, 0.0)))
         pos = SVector{3, Float64}(get(h, :position, (0.0, 0.0, 0.0)))
-        comp = ks
-        any(!iszero, vel) && (comp = boost(comp, vel))
+        any(!iszero, vel) && (comp = boost(comp, -vel))   # physical velocity = +vel ⇒ frame boost by −vel
         any(!iszero, pos) && (comp = translate(comp, SVector(0.0, pos[1], pos[2], pos[3])))
         push!(comps, comp)
         push!(centers, pos)

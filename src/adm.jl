@@ -1,15 +1,20 @@
-# ADM mass and angular momentum at spatial infinity, as surface integrals over a large
-# coordinate sphere. The domain is compactified to i⁰, so a large finite radius R sits
-# in the well-resolved asymptotic region (1/r is ~linear in the compactified coordinate)
-# — the payoff of exact compactification. In Cartesian asymptotically-flat coordinates:
+# ADM mass, linear momentum, and angular momentum at spatial infinity, as surface
+# integrals over a large coordinate sphere. The domain is compactified to i⁰, so a large
+# finite radius R sits in the well-resolved asymptotic region (1/r is ~linear in the
+# compactified coordinate) — the payoff of exact compactification. In Cartesian
+# asymptotically-flat coordinates:
 #
 #   M_ADM = (1/16π) ∮_{S_R} (∂_j γ_ij − ∂_i γ_jj) n̂^i R² dΩ
+#   P^k   = (1/8π)  ∮_{S_R} (K_ij − γ_ij K) e_(k)^i n̂^j R² dΩ
 #   J^k   = (1/8π)  ∮_{S_R} (K_ij − γ_ij K) ξ_(k)^i n̂^j R² dΩ
 #
-# with ξ_(z)=(−y,x,0), ξ_(x)=(0,−z,y), ξ_(y)=(z,0,−x) the rotational generators. The
-# result is reported with a two-radius Richardson estimate  M∞ ≈ 2 M(2R) − M(R)  (and
-# likewise for J), which cancels the leading 1/R surface-integral truncation. For a
-# single Kerr hole this returns M_ADM = M and J_ADM = (0, 0, M a).
+# with e_(x)=(1,0,0), e_(y)=(0,1,0), e_(z)=(0,0,1) the translational generators (linear
+# momentum P) and ξ_(z)=(−y,x,0), ξ_(x)=(0,−z,y), ξ_(y)=(z,0,−x) the rotational generators
+# (angular momentum J) — P and J share the integrand (K_ij − γ_ij K), differing only in the
+# Killing vector contracted. The result is reported with a two-radius Richardson estimate
+# M∞ ≈ 2 M(2R) − M(R) (and likewise for P, J), which cancels the leading 1/R surface-integral
+# truncation. For a single Kerr hole this returns M_ADM = M, P_ADM = 0, J_ADM = (0, 0, M a);
+# a single hole boosted by velocity v returns P_ADM ≈ M γ v.
 
 using SpacetimeMetrics
 using HexMeshes: Mesh
@@ -22,6 +27,7 @@ using ForwardDiff: ForwardDiff
 function _adm_surface(geom, R::Float64, nμ::Int, nφ::Int)
     qr = QuadratureRule(ReferenceElement(Float64, 1), nμ - 1)   # nμ Gauss nodes on (0,1)
     Mint = 0.0
+    Pint = zero(SVector{3, Float64})
     Jint = zero(SVector{3, Float64})
     @inbounds for k in 1:nμ
         μ = 2 * qr.nodes[k] - 1                                  # cos θ on (−1, 1)
@@ -43,9 +49,15 @@ function _adm_surface(geom, R::Float64, nμ::Int, nφ::Int)
                 mi += n̂[j] * s
             end
             Mint += mi * w
-            # angular-momentum integrand: (K_ij − γ_ij trK) ξ_(c)^i n̂^j
+            # P and J share the integrand A_ij = K_ij − γ_ij trK; linear momentum contracts
+            # it with the constant Cartesian generators e_(c)^i = δ^i_c (so P_c = Σ_j A_cj n̂^j),
+            # angular momentum with the rotational generators ξ_(c)^i.
             trK = dot(inv(γ), K)
             A = K - trK * γ
+            px = sum(A[1, j] * n̂[j] for j in 1:3)
+            py = sum(A[2, j] * n̂[j] for j in 1:3)
+            pz = sum(A[3, j] * n̂[j] for j in 1:3)
+            Pint += SVector(px, py, pz) * w
             ξz = SVector(-x[2], x[1], 0.0); ξx = SVector(0.0, -x[3], x[2]); ξy = SVector(x[3], 0.0, -x[1])
             jx = sum(A[i, j] * ξx[i] * n̂[j] for i in 1:3, j in 1:3)
             jy = sum(A[i, j] * ξy[i] * n̂[j] for i in 1:3, j in 1:3)
@@ -53,7 +65,7 @@ function _adm_surface(geom, R::Float64, nμ::Int, nφ::Int)
             Jint += SVector(jx, jy, jz) * w
         end
     end
-    return Mint / (16π), Jint / (8π)
+    return Mint / (16π), Pint / (8π), Jint / (8π)
 end
 
 _richardson(a1, a2) = 2 .* a2 .- a1        # cancels the leading 1/R term (a(R)=a∞+c/R)
@@ -61,10 +73,11 @@ _richardson(a1, a2) = 2 .* a2 .- a1        # cancels the leading 1/R term (a(R)=
 """
     adm_quantities(m; R=100.0, nμ=24, nφ=48) -> NamedTuple
 
-ADM mass `M_ADM` and angular-momentum vector `J_ADM` of the analytic metric `m` on the
-t=0 slice, from surface integrals on coordinate spheres of radius `R` and `2R` with a
-Richardson estimate. Also returns the per-radius values `(R, 2R)` for a convergence
-check. Single Kerr hole ⇒ `M_ADM ≈ M`, `J_ADM ≈ (0, 0, M a)`.
+ADM mass `M_ADM`, linear-momentum vector `P_ADM`, and angular-momentum vector `J_ADM` of
+the analytic metric `m` on the t=0 slice, from surface integrals on coordinate spheres of
+radius `R` and `2R` with a Richardson estimate. Also returns the per-radius values `(R, 2R)`
+for a convergence check. Single Kerr hole ⇒ `M_ADM ≈ M`, `P_ADM ≈ 0`, `J_ADM ≈ (0, 0, M a)`;
+boosted by velocity `v` ⇒ `P_ADM ≈ M γ v`.
 """
 function adm_quantities(m::SpacetimeMetrics.AbstractMetric; R::Real = 100.0, nμ::Int = 24, nφ::Int = 48)
     geom = function (x)
@@ -75,10 +88,10 @@ function adm_quantities(m::SpacetimeMetrics.AbstractMetric; R::Real = 100.0, nμ
         ∂γ = SArray{Tuple{3, 3, 3}}(Jγ[i + 3 * (j - 1), k] for i in 1:3, j in 1:3, k in 1:3)
         return (γ, ∂γ, K)
     end
-    M1, J1 = _adm_surface(geom, Float64(R), nμ, nφ)
-    M2, J2 = _adm_surface(geom, 2 * Float64(R), nμ, nφ)
-    return (; M_ADM = _richardson(M1, M2), J_ADM = _richardson(J1, J2),
-            M_ADM_radii = (M1, M2), J_ADM_radii = (J1, J2), R = Float64(R))
+    M1, P1, J1 = _adm_surface(geom, Float64(R), nμ, nφ)
+    M2, P2, J2 = _adm_surface(geom, 2 * Float64(R), nμ, nφ)
+    return (; M_ADM = _richardson(M1, M2), P_ADM = _richardson(P1, P2), J_ADM = _richardson(J1, J2),
+            M_ADM_radii = (M1, M2), P_ADM_radii = (P1, P2), J_ADM_radii = (J1, J2), R = Float64(R))
 end
 
 # Largest finite DOF radius. The compactified outer shell maps [this, ∞) onto a single
@@ -98,8 +111,8 @@ end
 """
     adm_quantities(m, U, dof, mesh, refel; R=nothing, nμ=24, nφ=48) -> NamedTuple
 
-ADM mass and angular momentum of the SOLVED coupled data `U` (γ, ∂γ, K reconstructed via
-[`_solved_geometry`](@ref)). Because the mesh is compactified to i⁰ — `1/r` is linear in the
+ADM mass, linear momentum, and angular momentum of the SOLVED coupled data `U` (γ, ∂γ, K
+reconstructed via [`_solved_geometry`](@ref)). Because the mesh is compactified to i⁰ — `1/r` is linear in the
 outer-shell coordinate `a` (`r = R_inner/(1−a)`, i⁰ at `a = 1`) — the integral is
 **Richardson-extrapolated to the i⁰ limit**: evaluate on surfaces of radius `R` and `2R` and
 take `2M(2R) − M(R)`, cancelling the leading `1/R` truncation (residual O(1/R²)). This
@@ -117,8 +130,8 @@ function adm_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, d
                         nμ::Int = 24, nφ::Int = 48)
     Rval = R === nothing ? 10 * _outer_finite_radius(dof, mesh, refel) : Float64(R)
     geom = x -> _solved_geometry(m, U, dof, mesh, refel, SVector{3, Float64}(x[1], x[2], x[3]))
-    M1, J1 = _adm_surface(geom, Rval, nμ, nφ)
-    M2, J2 = _adm_surface(geom, 2 * Rval, nμ, nφ)
-    return (; M_ADM = _richardson(M1, M2), J_ADM = _richardson(J1, J2),
-            M_ADM_radii = (M1, M2), J_ADM_radii = (J1, J2), R = Rval)
+    M1, P1, J1 = _adm_surface(geom, Rval, nμ, nφ)
+    M2, P2, J2 = _adm_surface(geom, 2 * Rval, nμ, nφ)
+    return (; M_ADM = _richardson(M1, M2), P_ADM = _richardson(P1, P2), J_ADM = _richardson(J1, J2),
+            M_ADM_radii = (M1, M2), P_ADM_radii = (P1, P2), J_ADM_radii = (J1, J2), R = Rval)
 end
