@@ -69,7 +69,7 @@ function find_ah(m, U, dof, mesh, refel, origin, r_guess)
     end
     hor.success || return (; ok = false, H_norm = hor.H_norm)
     q = try
-        horizon_quantities(m, U, dof, mesh, refel; origin = origin, lmax = 10, r_guess = r_guess, maxiters = 400)
+        horizon_quantities(m, hor, U, dof, mesh, refel)   # reuse the located horizon; no second find
     catch
         return (; ok = false, H_norm = hor.H_norm)
     end
@@ -115,11 +115,20 @@ qoi = report_analytics
 max_p     = parse(Int, get(ENV, "XCTS_MAXP", "4"))
 max_ndofs = parse(Int, get(ENV, "XCTS_MAXNDOFS", "120000"))
 max_lvls  = parse(Int, get(ENV, "XCTS_MAXLEVELS", "6"))
+# Stopping tolerances. Default 1e-4 = the genuine convergence knee (the single-BH QoI settles at
+# M_ADM≈1.0004 by p=3 and stops there). A target ≲1e-8 is NOT reachable in this configuration and
+# only makes the loop grind to the budget cap: `max_proxy` is the MAX over the worst-resolved
+# (compactified far-field / strong-field near-hole) elements, so it plateaus above 1e-10 within the
+# DOF budget; and the QoI cannot be reproducible below the `gmres_rtol=1e-8` solver residual floor.
+# To genuinely chase 1e-10 you must ALSO raise the resolution caps and lower `gmres_rtol`. Override
+# any of these via env for a deeper convergence study.
+proxy_tol = parse(Float64, get(ENV, "XCTS_PROXY_TOL", "1e-4"))
+qoi_tol   = parse(Float64, get(ENV, "XCTS_QOI_TOL", "1e-4"))
 res = solve_xcts_adaptive(m, build_mesh, knobs0, 2;
         solve_opts = solve_opts,
-        proxy_tol = 1e-10 #=1e-4=#, sigma_p_threshold = 1.0,
+        proxy_tol = proxy_tol, sigma_p_threshold = 1.0,
         max_levels = max_lvls, max_p = max_p, max_ndofs = max_ndofs,
-        weighting = :node, qoi = qoi, qoi_tol = 1e-10 #=1e-4=#, verbose = true)
+        weighting = :node, qoi = qoi, qoi_tol = qoi_tol, verbose = true)
 
 println("\n=== convergence self-test (M_ADM vs resolution) ===")
 @printf("%-4s %-4s %-9s %-11s %-11s %-11s  %s\n", "L", "p", "ndofs", "max_proxy", "L2_H[node]", "M_ADM", "action")

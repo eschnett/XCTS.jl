@@ -737,12 +737,17 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         # `jacobian(U)` returns a lightweight forward/adjoint operator (NamedTuple), never a matrix:
         # `fwd(v) = J·v`, `adj(x) = Jᵀ·x`, full-space, BCs included (bulk matrix-free; the cheap
         # sparse horizon/shift Jacobians applied around it, consistent with the assembled path).
+        # Per-element JVP/VJP output scratch, allocated ONCE per solve and reused across every matvec
+        # (separate buffers so a forward and adjoint apply never share storage); avoids a ~O(n)
+        # allocation per GMRES iteration. Sized NF·nl·Ne (the local-DOF layout `_bulk_jvp!` fills).
+        _jvp_scratch = Matrix{Float64}(undef, NF * tq.nl, mesh.Ne)
+        _vjp_scratch = Matrix{Float64}(undef, NF * tq.nl, mesh.Ne)
         jacobian = function (U)
             Hsp = horizon_bc ? horizon_solved_jac(hcache, U, ndofs, n) : nothing
             Ssp = shift_bc ? _shift_constraint_jac(U, shift_g, shift_s, ndofs, n) : nothing
             dgc = precompute_dg(U, dof, mesh, tq, Ji, P)   # cache dG once per iterate (matvec-invariant)
             fwd = function (v)
-                y = _bulk_jvp!(Vector{Float64}(undef, n), U, v, dof, mesh, tq, w, Ji, P; dg = dgc)
+                y = _bulk_jvp!(Vector{Float64}(undef, n), U, v, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _jvp_scratch)
                 Hsp === nothing || (y .+= Hsp * v)
                 if shift_bc
                     @inbounds for g in shift_g, i in 1:3
@@ -759,7 +764,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                         xm[i * ndofs + g] = 0.0
                     end
                 end
-                y = _bulk_vjp!(Vector{Float64}(undef, n), U, xm, dof, mesh, tq, w, Ji, P; dg = dgc)
+                y = _bulk_vjp!(Vector{Float64}(undef, n), U, xm, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _vjp_scratch)
                 Hsp === nothing || (y .+= transpose(Hsp) * xm)
                 Ssp === nothing || (y .+= transpose(Ssp) * x)
                 return y

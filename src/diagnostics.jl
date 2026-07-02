@@ -138,9 +138,19 @@ end
 Horizon area / irreducible & Christodoulou mass / Korzyński spin of the SOLVED data
 `U`, via the solved-data apparent horizon and reconstructed (γ, K).
 """
-function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
-                            mesh::Mesh{3}, refel::ReferenceElement; kwargs...)
-    hor = apparent_horizon(m, U, dof, mesh, refel; kwargs...)
+horizon_quantities(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+                   mesh::Mesh{3}, refel::ReferenceElement; kwargs...) =
+    horizon_quantities(m, apparent_horizon(m, U, dof, mesh, refel; kwargs...), U, dof, mesh, refel)
+
+"""
+    horizon_quantities(m, hor, U, dof, mesh, refel) → NamedTuple
+
+As above, but reusing an already-located solved-data apparent horizon `hor` (from
+[`apparent_horizon(m, U, …)`](@ref)) instead of re-running the finder. Locating the horizon is
+the expensive part, so pass `hor` when you already have it (e.g. computed it to report `H_norm`).
+"""
+function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor, U::AbstractVector,
+                            dof::DofHandler{3}, mesh::Mesh{3}, refel::ReferenceElement)
     hor.success || return _no_horizon()
     res = horizon_spin(hor, x -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
                        x -> _solved_geometry(m, U, dof, mesh, refel, x)[3])

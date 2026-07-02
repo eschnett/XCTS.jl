@@ -35,128 +35,159 @@ function precompute_dg(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mes
                        tq::TensorQuadrature{3}, Ji, P)
     nl = tq.nl; ndofs = dof.ndofs; l2g = dof.local2global
     dg = Matrix{SMatrix{20, 20, Float64, 400}}(undef, tq.nq, mesh.Ne)
-    uloc = Vector{Float64}(undef, NF * nl)
-    @inbounds for e in 1:mesh.Ne
-        for a in 1:nl
-            g = l2g[a, e]
-            for f in 1:NF
-                uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
+    # Each element writes only its own `dg[:, e]` columns — no scatter — so the element loop
+    # parallelizes directly over disjoint chunks (thread-local `uloc` scratch); result unchanged.
+    @sync for (lo, hi) in _elem_chunks(mesh.Ne)
+        Threads.@spawn begin
+            uloc = Vector{Float64}(undef, NF * nl)
+            @inbounds for e in lo:hi
+                for a in 1:nl
+                    g = l2g[a, e]
+                    for f in 1:NF
+                        uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
+                    end
+                end
+                Jicol = view(Ji, :, e); fdcol = view(P, :, e)
+                for qf in 1:tq.nq
+                    dg[qf, e] = SMatrix{20, 20, Float64}(_dg_at(uloc, qf, tq, Jicol[qf], fdcol[qf]))
+                end
             end
-        end
-        Jicol = view(Ji, :, e); fdcol = view(P, :, e)
-        for qf in 1:tq.nq
-            dg[qf, e] = SMatrix{20, 20, Float64}(_dg_at(uloc, qf, tq, Jicol[qf], fdcol[qf]))
         end
     end
     return dg
 end
 
-# Forward bulk apply: y = J_bulk · v (full space, field-major). Serial (correctness-first).
+# Forward bulk apply: y = J_bulk · v (full space, field-major). Threaded like the residual assembly:
+# Pass 1 (parallel, disjoint element chunks) computes each element's local J·v into its own column of
+# `Yall`; Pass 2 (serial, fixed element order) scatters into `y`. Splitting compute (parallel) from
+# scatter (serial) keeps the per-DOF add order — hence the result — BIT-IDENTICAL to the serial code
+# and independent of the thread count (so the `test_matfree.jl` machine-precision assertions hold).
 function _bulk_jvp!(y::Vector{Float64}, U::AbstractVector{Float64}, v::AbstractVector{Float64},
-                    dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w, Ji, P; dg = nothing)
+                    dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w, Ji, P;
+                    dg = nothing, scratch = nothing)
     nl = tq.nl; ndofs = dof.ndofs; l2g = dof.local2global; V = tq.V; B = tq.B
+    # Pass-1 per-element output buffer. Reused across matvecs when the caller supplies a `scratch` of
+    # the right shape (as `solve_xcts` does), avoiding an O(n) allocation on every GMRES iteration.
+    Yall = (scratch !== nothing && size(scratch) == (NF * nl, mesh.Ne)) ? scratch :
+           Matrix{Float64}(undef, NF * nl, mesh.Ne)
+    @sync for (lo, hi) in _elem_chunks(mesh.Ne)
+        Threads.@spawn begin
+            uloc = Vector{Float64}(undef, NF * nl)
+            vloc = Vector{Float64}(undef, NF * nl)
+            sinj = MVector{20, Float64}(undef)
+            @inbounds for e in lo:hi
+                for a in 1:nl
+                    g = l2g[a, e]
+                    for f in 1:NF
+                        uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
+                        vloc[(f - 1) * nl + a] = v[(f - 1) * ndofs + g]
+                    end
+                end
+                yloc = view(Yall, :, e)
+                fill!(yloc, 0.0)
+                Jicol = view(Ji, :, e); wcol = view(w, :, e); fdcol = view(P, :, e)
+                for qf in 1:tq.nq
+                    Jiq = Jicol[qf]
+                    dG = dg === nothing ? _dg_at(uloc, qf, tq, Jiq, fdcol[qf]) : dg[qf, e]
+                    # I·vloc → 20-state directional perturbation
+                    fill!(sinj, 0.0)
+                    for b in 1:nl
+                        vb = V[qf, b]; gb = _basis_grad(qf, b, B, Jiq)
+                        for gfld in 1:NF
+                            c = vloc[(gfld - 1) * nl + b]
+                            vc = _SVALCOL[gfld]; gc = _SGRADCOL[gfld]
+                            sinj[vc] += vb * c
+                            sinj[gc[1]] += gb[1] * c; sinj[gc[2]] += gb[2] * c; sinj[gc[3]] += gb[3] * c
+                        end
+                    end
+                    o = dG * sinj                          # 20-flux/source directional derivative
+                    wq = wcol[qf]
+                    for a in 1:nl
+                        va = V[qf, a]; ga = _basis_grad(qf, a, B, Jiq)
+                        yloc[a]        += wq * (ga[1] * o[1] + ga[2] * o[2] + ga[3] * o[3] + va * o[4])
+                        yloc[nl + a]   += wq * (ga[1] * o[9] + ga[2] * o[10] + ga[3] * o[11] + va * o[18])
+                        yloc[2nl + a]  += wq * (ga[1] * o[12] + ga[2] * o[13] + ga[3] * o[14] + va * o[19])
+                        yloc[3nl + a]  += wq * (ga[1] * o[15] + ga[2] * o[16] + ga[3] * o[17] + va * o[20])
+                        yloc[4nl + a]  += wq * (ga[1] * o[5] + ga[2] * o[6] + ga[3] * o[7] + va * o[8])
+                    end
+                end
+            end
+        end
+    end
     fill!(y, 0.0)
-    uloc = Vector{Float64}(undef, NF * nl)
-    vloc = Vector{Float64}(undef, NF * nl)
-    yloc = Vector{Float64}(undef, NF * nl)
-    sinj = MVector{20, Float64}(undef)
     @inbounds for e in 1:mesh.Ne
         for a in 1:nl
             g = l2g[a, e]
             for f in 1:NF
-                uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
-                vloc[(f - 1) * nl + a] = v[(f - 1) * ndofs + g]
-            end
-        end
-        fill!(yloc, 0.0)
-        Jicol = view(Ji, :, e); wcol = view(w, :, e); fdcol = view(P, :, e)
-        for qf in 1:tq.nq
-            Jiq = Jicol[qf]
-            dG = dg === nothing ? _dg_at(uloc, qf, tq, Jiq, fdcol[qf]) : dg[qf, e]
-            # I·vloc → 20-state directional perturbation
-            fill!(sinj, 0.0)
-            for b in 1:nl
-                vb = V[qf, b]; gb = _basis_grad(qf, b, B, Jiq)
-                for gfld in 1:NF
-                    c = vloc[(gfld - 1) * nl + b]
-                    vc = _SVALCOL[gfld]; gc = _SGRADCOL[gfld]
-                    sinj[vc] += vb * c
-                    sinj[gc[1]] += gb[1] * c; sinj[gc[2]] += gb[2] * c; sinj[gc[3]] += gb[3] * c
-                end
-            end
-            o = dG * sinj                          # 20-flux/source directional derivative
-            wq = wcol[qf]
-            for a in 1:nl
-                va = V[qf, a]; ga = _basis_grad(qf, a, B, Jiq)
-                yloc[a]        += wq * (ga[1] * o[1] + ga[2] * o[2] + ga[3] * o[3] + va * o[4])
-                yloc[nl + a]   += wq * (ga[1] * o[9] + ga[2] * o[10] + ga[3] * o[11] + va * o[18])
-                yloc[2nl + a]  += wq * (ga[1] * o[12] + ga[2] * o[13] + ga[3] * o[14] + va * o[19])
-                yloc[3nl + a]  += wq * (ga[1] * o[15] + ga[2] * o[16] + ga[3] * o[17] + va * o[20])
-                yloc[4nl + a]  += wq * (ga[1] * o[5] + ga[2] * o[6] + ga[3] * o[7] + va * o[8])
-            end
-        end
-        for a in 1:nl
-            g = l2g[a, e]
-            for f in 1:NF
-                y[(f - 1) * ndofs + g] += yloc[(f - 1) * nl + a]
+                y[(f - 1) * ndofs + g] += Yall[(f - 1) * nl + a, e]
             end
         end
     end
     return y
 end
 
-# Adjoint bulk apply: y = J_bulkᵀ · x  (Iᵀ·dGᵀ·Eᵀ). Exact transpose of `_bulk_jvp!`.
+# Adjoint bulk apply: y = J_bulkᵀ · x  (Iᵀ·dGᵀ·Eᵀ). Exact transpose of `_bulk_jvp!`; same threaded
+# two-pass (parallel per-element compute into `Yall`, serial bit-identical scatter into `y`).
 function _bulk_vjp!(y::Vector{Float64}, U::AbstractVector{Float64}, x::AbstractVector{Float64},
-                    dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w, Ji, P; dg = nothing)
+                    dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w, Ji, P;
+                    dg = nothing, scratch = nothing)
     nl = tq.nl; ndofs = dof.ndofs; l2g = dof.local2global; V = tq.V; B = tq.B
+    Yall = (scratch !== nothing && size(scratch) == (NF * nl, mesh.Ne)) ? scratch :
+           Matrix{Float64}(undef, NF * nl, mesh.Ne)
+    @sync for (lo, hi) in _elem_chunks(mesh.Ne)
+        Threads.@spawn begin
+            uloc = Vector{Float64}(undef, NF * nl)
+            xloc = Vector{Float64}(undef, NF * nl)
+            etest = MVector{20, Float64}(undef)
+            @inbounds for e in lo:hi
+                for a in 1:nl
+                    g = l2g[a, e]
+                    for f in 1:NF
+                        uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
+                        xloc[(f - 1) * nl + a] = x[(f - 1) * ndofs + g]
+                    end
+                end
+                yloc = view(Yall, :, e)
+                fill!(yloc, 0.0)
+                Jicol = view(Ji, :, e); wcol = view(w, :, e); fdcol = view(P, :, e)
+                for qf in 1:tq.nq
+                    Jiq = Jicol[qf]
+                    dG = dg === nothing ? _dg_at(uloc, qf, tq, Jiq, fdcol[qf]) : dg[qf, e]
+                    wq = wcol[qf]
+                    # Eᵀ·xloc → 20-vector `etest` (transpose of the `_accum_test!` contraction)
+                    fill!(etest, 0.0)
+                    for a in 1:nl
+                        va = V[qf, a]; ga = _basis_grad(qf, a, B, Jiq)
+                        xψ = xloc[a]; xβ1 = xloc[nl + a]; xβ2 = xloc[2nl + a]; xβ3 = xloc[3nl + a]; xQ = xloc[4nl + a]
+                        etest[1] += ga[1] * xψ; etest[2] += ga[2] * xψ; etest[3] += ga[3] * xψ; etest[4] += va * xψ
+                        etest[5] += ga[1] * xQ; etest[6] += ga[2] * xQ; etest[7] += ga[3] * xQ; etest[8] += va * xQ
+                        etest[9] += ga[1] * xβ1; etest[10] += ga[2] * xβ1; etest[11] += ga[3] * xβ1; etest[18] += va * xβ1
+                        etest[12] += ga[1] * xβ2; etest[13] += ga[2] * xβ2; etest[14] += ga[3] * xβ2; etest[19] += va * xβ2
+                        etest[15] += ga[1] * xβ3; etest[16] += ga[2] * xβ3; etest[17] += ga[3] * xβ3; etest[20] += va * xβ3
+                    end
+                    for k in 1:20
+                        etest[k] *= wq
+                    end
+                    dvec = transpose(dG) * etest           # dGᵀ · Eᵀ x
+                    # Iᵀ·dvec → yloc (trial injection transpose)
+                    for b in 1:nl
+                        vb = V[qf, b]; gb = _basis_grad(qf, b, B, Jiq)
+                        for gfld in 1:NF
+                            vc = _SVALCOL[gfld]; gc = _SGRADCOL[gfld]
+                            yloc[(gfld - 1) * nl + b] += vb * dvec[vc] +
+                                gb[1] * dvec[gc[1]] + gb[2] * dvec[gc[2]] + gb[3] * dvec[gc[3]]
+                        end
+                    end
+                end
+            end
+        end
+    end
     fill!(y, 0.0)
-    uloc = Vector{Float64}(undef, NF * nl)
-    xloc = Vector{Float64}(undef, NF * nl)
-    yloc = Vector{Float64}(undef, NF * nl)
-    etest = MVector{20, Float64}(undef)
     @inbounds for e in 1:mesh.Ne
         for a in 1:nl
             g = l2g[a, e]
             for f in 1:NF
-                uloc[(f - 1) * nl + a] = U[(f - 1) * ndofs + g]
-                xloc[(f - 1) * nl + a] = x[(f - 1) * ndofs + g]
-            end
-        end
-        fill!(yloc, 0.0)
-        Jicol = view(Ji, :, e); wcol = view(w, :, e); fdcol = view(P, :, e)
-        for qf in 1:tq.nq
-            Jiq = Jicol[qf]
-            dG = dg === nothing ? _dg_at(uloc, qf, tq, Jiq, fdcol[qf]) : dg[qf, e]
-            wq = wcol[qf]
-            # Eᵀ·xloc → 20-vector `etest` (transpose of the `_accum_test!` contraction)
-            fill!(etest, 0.0)
-            for a in 1:nl
-                va = V[qf, a]; ga = _basis_grad(qf, a, B, Jiq)
-                xψ = xloc[a]; xβ1 = xloc[nl + a]; xβ2 = xloc[2nl + a]; xβ3 = xloc[3nl + a]; xQ = xloc[4nl + a]
-                etest[1] += ga[1] * xψ; etest[2] += ga[2] * xψ; etest[3] += ga[3] * xψ; etest[4] += va * xψ
-                etest[5] += ga[1] * xQ; etest[6] += ga[2] * xQ; etest[7] += ga[3] * xQ; etest[8] += va * xQ
-                etest[9] += ga[1] * xβ1; etest[10] += ga[2] * xβ1; etest[11] += ga[3] * xβ1; etest[18] += va * xβ1
-                etest[12] += ga[1] * xβ2; etest[13] += ga[2] * xβ2; etest[14] += ga[3] * xβ2; etest[19] += va * xβ2
-                etest[15] += ga[1] * xβ3; etest[16] += ga[2] * xβ3; etest[17] += ga[3] * xβ3; etest[20] += va * xβ3
-            end
-            for k in 1:20
-                etest[k] *= wq
-            end
-            dvec = transpose(dG) * etest           # dGᵀ · Eᵀ x
-            # Iᵀ·dvec → yloc (trial injection transpose)
-            for b in 1:nl
-                vb = V[qf, b]; gb = _basis_grad(qf, b, B, Jiq)
-                for gfld in 1:NF
-                    vc = _SVALCOL[gfld]; gc = _SGRADCOL[gfld]
-                    yloc[(gfld - 1) * nl + b] += vb * dvec[vc] +
-                        gb[1] * dvec[gc[1]] + gb[2] * dvec[gc[2]] + gb[3] * dvec[gc[3]]
-                end
-            end
-        end
-        for a in 1:nl
-            g = l2g[a, e]
-            for f in 1:NF
-                y[(f - 1) * ndofs + g] += yloc[(f - 1) * nl + a]
+                y[(f - 1) * ndofs + g] += Yall[(f - 1) * nl + a, e]
             end
         end
     end
