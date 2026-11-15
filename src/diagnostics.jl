@@ -20,6 +20,69 @@ using StaticArrays: SVector, SMatrix, SArray
 using LinearAlgebra: inv, transpose
 using ForwardDiff: ForwardDiff
 
+# ---- Field providers for the horizon finder and the spin -------------------------
+#
+# ApparentHorizonFinder (≥ 2.1) and KorzynskiSpin (≥ 1.1) evaluate their fields on a whole
+# surface in one call when the provider accepts an array of points
+# (`Xs::AbstractArray{<:SVector{3}}`), and point by point otherwise; they decide with
+# `applicable` on an empty `Matrix{SVector{3,Float64}}`. The providers here accept both: an
+# array is evaluated over the threads (each point is independent, and the reconstruction
+# of the solved data costs a point location, an interpolation and several dual passes of
+# the free data), and a single point is evaluated on its own, which older versions of the
+# two packages call.
+
+# `f` at every point of `Xs`, spread over the threads; the result has the shape of `Xs`.
+function _threaded_map(f, Xs::AbstractArray)
+    isempty(Xs) && return map(f, Xs)
+    I = eachindex(Xs)
+    y1 = f(Xs[first(I)])
+    Y = similar(Xs, typeof(y1))
+    Y[first(I)] = y1
+    rest = collect(Iterators.drop(I, 1))
+    Threads.@threads for i in rest
+        Y[i] = f(Xs[i])
+    end
+    return Y
+end
+
+# A provider of one field: `f(x)` at a point, or at every point of a surface.
+struct _SurfaceField{F}
+    f::F
+end
+(p::_SurfaceField)(x::AbstractVector{<:Real}) = p.f(x)
+(p::_SurfaceField)(Xs::AbstractArray{<:SVector{3}}) = _threaded_map(p.f, Xs)
+
+# The spin asks for the metric and the extrinsic curvature on the same surface in two
+# consecutive calls; both come from one evaluation of `f(x) = (γ, K)`, kept for the last
+# surface asked for.
+mutable struct _SurfaceCache{F}
+    const f::F
+    X::Any
+    Y::Any
+end
+_SurfaceCache(f) = _SurfaceCache(f, nothing, nothing)
+function _evaluate!(c::_SurfaceCache, Xs::AbstractArray)
+    if !(c.X !== nothing && size(c.X) == size(Xs) && c.X == Xs)
+        c.Y = _threaded_map(c.f, Xs)
+        c.X = copy(Xs)
+    end
+    return c.Y
+end
+
+# Component `k` of the cached evaluation, as a provider.
+struct _SurfaceComponent{C <: _SurfaceCache}
+    cache::C
+    k::Int
+end
+(s::_SurfaceComponent)(x::AbstractVector{<:Real}) = s.cache.f(x)[s.k]
+(s::_SurfaceComponent)(Xs::AbstractArray{<:SVector{3}}) = map(y -> y[s.k], _evaluate!(s.cache, Xs))
+
+# The spin of the surface `hor` from `f(x) = (γ, K)`.
+function _horizon_spin(hor, f)
+    c = _SurfaceCache(f)
+    return horizon_spin(hor, _SurfaceComponent(c, 1), _SurfaceComponent(c, 2))
+end
+
 """
     apparent_horizon(m; origin = SVector(0.05, 0.0, 0.0), lmax = 16, r_guess = 2.0,
                      maxiters = 300, verbosity = 0) → horizon
@@ -32,7 +95,7 @@ about `origin` with angular resolution `lmax`. Returns the `find_horizon` result
 function apparent_horizon(m::SpacetimeMetrics.AbstractMetric; origin = SVector(0.05, 0.0, 0.0),
                           lmax::Integer = 16, r_guess::Real = 2.0, maxiters::Integer = 300,
                           verbosity::Integer = 0)
-    admvars(x) = (f = adm_fields(m, x); ADMVars(f.γ, f.∂γ, f.K))
+    admvars = _SurfaceField(x -> (f = adm_fields(m, x); ADMVars(f.γ, f.∂γ, f.K)))
     return find_horizon(admvars, SVector{3, Float64}(origin), lmax, Float64(r_guess), 0.0, maxiters; verbosity)
 end
 
@@ -59,7 +122,7 @@ _no_horizon() = (; success = false, area = NaN, irreducible_mass = NaN, spin = N
 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor)
     hor.success || return _no_horizon()
-    res = horizon_spin(hor, x -> spatial_metric(m, x), x -> extrinsic_curvature(m, x))
+    res = _horizon_spin(hor, x -> (spatial_metric(m, x), extrinsic_curvature(m, x)))
     Mirr = sqrt(res.area / (16π))
     J = res.J
     Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))
@@ -128,7 +191,7 @@ strictly inside the horizon so the finder samples within the domain.
 function apparent_horizon(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
                           mesh::Mesh{3}, refel::ReferenceElement; origin = SVector(0.05, 0.0, 0.0),
                           lmax::Integer = 16, r_guess::Real = 2.0, maxiters::Integer = 300, verbosity::Integer = 0)
-    admvars(x) = (g = _solved_geometry(m, U, dof, mesh, refel, x); ADMVars(g[1], g[2], g[3]))
+    admvars = _SurfaceField(x -> (g = _solved_geometry(m, U, dof, mesh, refel, x); ADMVars(g[1], g[2], g[3])))
     return find_horizon(admvars, SVector{3, Float64}(origin), lmax, Float64(r_guess), 0.0, maxiters; verbosity)
 end
 
@@ -152,8 +215,7 @@ the expensive part, so pass `hor` when you already have it (e.g. computed it to 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor, U::AbstractVector,
                             dof::DofHandler{3}, mesh::Mesh{3}, refel::ReferenceElement)
     hor.success || return _no_horizon()
-    res = horizon_spin(hor, x -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
-                       x -> _solved_geometry(m, U, dof, mesh, refel, x)[3])
+    res = _horizon_spin(hor, x -> (g = _solved_geometry(m, U, dof, mesh, refel, x); (g[1], g[3])))
     Mirr = sqrt(res.area / (16π))
     J = res.J
     Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))
