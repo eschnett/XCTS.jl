@@ -74,3 +74,33 @@ end
     @test isapprox(q.irreducible_mass, 1.0; rtol = 2e-3)
     @test abs(q.spin) < 5e-3
 end
+
+# The horizon finder and the spin evaluate a provider once per surface when it accepts an
+# array of points and once per point otherwise. A provider that took only points would
+# lose the threads; one that took only arrays would break the older, pointwise versions;
+# one whose two forms disagreed, or whose cache answered for another surface, would move
+# the horizon or its spin.
+@testset "diagnostics: providers take a surface or a point, and agree" begin
+    m = SuperposedKerrSchild([(mass = 1.0, spin = 0.6)])
+    Xs = [SVector(1.5 + 0.2i, 0.3j - 0.4, 0.1i * j - 0.5) for i in 1:5, j in 1:4]
+    probe = Matrix{SVector{3, Float64}}(undef, 0, 0)
+    close(a, b) = size(a) == size(b) && all(isapprox.(a, b; rtol = 1e-13, atol = 1e-15))
+
+    f = XCTS._SurfaceField(x -> XCTS.extrinsic_curvature(m, x))
+    @test applicable(f, probe)
+    @test applicable(f, Xs[1])
+    @test close(f(Xs), map(x -> XCTS.extrinsic_curvature(m, x), Xs))
+    @test f(Xs[3]) == XCTS.extrinsic_curvature(m, Xs[3])
+
+    c = XCTS._SurfaceCache(x -> (XCTS.spatial_metric(m, x), XCTS.extrinsic_curvature(m, x)))
+    γ = XCTS._SurfaceComponent(c, 1)
+    K = XCTS._SurfaceComponent(c, 2)
+    @test applicable(γ, probe) && applicable(K, probe)
+    @test close(γ(Xs), map(x -> XCTS.spatial_metric(m, x), Xs))
+    Y = c.Y
+    @test close(K(Xs), map(x -> XCTS.extrinsic_curvature(m, x), Xs))
+    @test c.Y === Y                                   # the same surface: no second evaluation
+    Xs2 = Xs .+ Ref(SVector(0.1, 0.0, 0.0))
+    @test close(K(Xs2), map(x -> XCTS.extrinsic_curvature(m, x), Xs2))   # another surface
+    @test γ(Xs2[2]) == XCTS.spatial_metric(m, Xs2[2])
+end
