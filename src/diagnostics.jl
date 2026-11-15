@@ -32,7 +32,7 @@ about `origin` with angular resolution `lmax`. Returns the `find_horizon` result
 function apparent_horizon(m::SpacetimeMetrics.AbstractMetric; origin = SVector(0.05, 0.0, 0.0),
                           lmax::Integer = 16, r_guess::Real = 2.0, maxiters::Integer = 300,
                           verbosity::Integer = 0)
-    admvars(x) = (f = adm_fields(m, x); ADMVars(f.γ, f.∂γ, f.K))
+    admvars(x::AbstractVector{<:Real}) = (f = adm_fields(m, x); ADMVars(f.γ, f.∂γ, f.K))
     return find_horizon(admvars, SVector{3, Float64}(origin), lmax, Float64(r_guess), 0.0, maxiters; verbosity)
 end
 
@@ -59,7 +59,8 @@ _no_horizon() = (; success = false, area = NaN, irreducible_mass = NaN, spin = N
 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor)
     hor.success || return _no_horizon()
-    res = horizon_spin(hor, x -> spatial_metric(m, x), x -> extrinsic_curvature(m, x))
+    res = horizon_spin(hor, (x::AbstractVector{<:Real}) -> spatial_metric(m, x),
+                       (x::AbstractVector{<:Real}) -> extrinsic_curvature(m, x))
     Mirr = sqrt(res.area / (16π))
     J = res.J
     Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))
@@ -128,7 +129,7 @@ strictly inside the horizon so the finder samples within the domain.
 function apparent_horizon(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
                           mesh::Mesh{3}, refel::ReferenceElement; origin = SVector(0.05, 0.0, 0.0),
                           lmax::Integer = 16, r_guess::Real = 2.0, maxiters::Integer = 300, verbosity::Integer = 0)
-    admvars(x) = (g = _solved_geometry(m, U, dof, mesh, refel, x); ADMVars(g[1], g[2], g[3]))
+    admvars(x::AbstractVector{<:Real}) = (g = _solved_geometry(m, U, dof, mesh, refel, x); ADMVars(g[1], g[2], g[3]))
     return find_horizon(admvars, SVector{3, Float64}(origin), lmax, Float64(r_guess), 0.0, maxiters; verbosity)
 end
 
@@ -152,8 +153,8 @@ the expensive part, so pass `hor` when you already have it (e.g. computed it to 
 function horizon_quantities(m::SpacetimeMetrics.AbstractMetric, hor, U::AbstractVector,
                             dof::DofHandler{3}, mesh::Mesh{3}, refel::ReferenceElement)
     hor.success || return _no_horizon()
-    res = horizon_spin(hor, x -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
-                       x -> _solved_geometry(m, U, dof, mesh, refel, x)[3])
+    res = horizon_spin(hor, (x::AbstractVector{<:Real}) -> _solved_geometry(m, U, dof, mesh, refel, x)[1],
+                       (x::AbstractVector{<:Real}) -> _solved_geometry(m, U, dof, mesh, refel, x)[3])
     Mirr = sqrt(res.area / (16π))
     J = res.J
     Mch = sqrt(Mirr^2 + J^2 / (4 * Mirr^2))
