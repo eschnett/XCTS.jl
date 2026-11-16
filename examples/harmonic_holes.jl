@@ -11,7 +11,7 @@
 #
 # Keys (defaults): d=8 (0: one hole at the origin, on harmonic_single.jl's mesh) mass=0.5
 #   R1=0.125 ell=d p=6 M=2 M_h=16 M_f=4 M_i=2 M_s=4 (pair) / L=0.25 A=0.5 (one hole)
-#   tol=1e-10 gmres_rtol=1e-12 maxit=30 horizon=1 save= sizeonly=0
+#   tol=1e-10 gmres_rtol=1e-12 maxit=30 horizon=1 save= sizeonly=0 verbose=0
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
@@ -30,6 +30,7 @@ L    = parse(Float64, opt("L", "0.25"));  A = parse(Float64, opt("A", "0.5"))
 tol  = parse(Float64, opt("tol", "1e-10")); grtol = parse(Float64, opt("gmres_rtol", "1e-12"))
 maxit = parse(Int, opt("maxit", "30"));  dohor = opt("horizon", "1") == "1"
 save = opt("save", "");                  sizeonly = opt("sizeonly", "0") == "1"
+verbose = opt("verbose", "0") == "1"
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
 # The low-level constructor takes each component already in place: `centers` are the
@@ -51,7 +52,7 @@ sizeonly && exit(0)
 
 t = @elapsed s = solve_xcts(m, mesh, p; mortar = true, horizon_bc = false, shift_bc = false,
                             init = :seed, linear = :matrix_free, globalization = :dogleg,
-                            tol, maxit, gmres_rtol = grtol)
+                            tol, maxit, gmres_rtol = grtol, verbose)
 h = s.result.history
 @printf("solve: converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
         s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),
