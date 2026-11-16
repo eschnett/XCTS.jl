@@ -53,7 +53,7 @@ export spatial_metric, extrinsic_curvature, mean_curvature, lapse, shift, adm_fi
 export conformal_factor, inverse_conformal_metric, conformal_metric, conformal_christoffel
 export conformal_ricci_scalar, conformal_AA, conformal_hamiltonian_residual
 export horizon_bc_cache, horizon_bc_load, horizon_bc_reaction, horizon_bc_residual
-export apparent_horizon, horizon_quantities
+export apparent_horizon, horizon_quantities, solved_spacetime
 export solve_xcts, assemble_coupled_residual, assemble_coupled_jacobian_tangent
 export christoffel_from_fields, ricci_from_fields, hamiltonian_from_fields, momentum_from_fields
 export hamiltonian_constraint, momentum_constraint, constraint_norms, constraint_norms_exact

@@ -142,13 +142,29 @@ end
 # Points outside the (excised) domain fall back to the background — benign for a
 # horizon that lies in the domain interior (excision strictly inside it).
 
-function _solved_geometry(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+"""
+    solved_spacetime(m, U, dof, mesh, refel, x) → NamedTuple
+
+The 3+1 fields of the SOLVED data `U` at the point `x`, with the spatial gradients a
+4-metric's spatial derivatives need: `α` and `dα` (`dα[k] = ∂_kα`), `β` (contravariant)
+and `dβ` (`dβ[i,k] = ∂_kβ^i`), `γ`, `∂γ` (`∂γ[i,j,k] = ∂_kγ_ij`) and `K` (`K_ij`). The
+lapse is `α = Q/ψ`; γ and K as [`_solved_geometry`](@ref) reconstructs them, from the
+FE-evaluated ψ, β, Q and the analytic free data. A point outside the domain (inside an
+excised sphere) reads the free data, with their gradients by ForwardDiff. This is what
+a host tool needs to put the data onto another code's grid: the 4-metric and its
+spatial derivatives at any point, from the spectral basis.
+"""
+function solved_spacetime(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
                           mesh::Mesh{3}, refel::ReferenceElement, xs)
     x = SVector{3, Float64}(xs[1], xs[2], xs[3])
     e, ξ = locate_point(mesh, x)
     if e == 0
         f = adm_fields(m, x)                          # outside the domain: background
-        return (f.γ, f.∂γ, f.K)
+        α = lapse(m, x)
+        dα = ForwardDiff.gradient(y -> lapse(m, y), x)
+        β = SVector{3, Float64}(shift(m, x))
+        dβ = SMatrix{3, 3, Float64}(ForwardDiff.jacobian(y -> SVector{3}(shift(m, y)), x))
+        return (; α, dα = SVector{3, Float64}(dα), β, dβ, γ = f.γ, ∂γ = f.∂γ, K = f.K)
     end
     N = refel.p + 1
     ndofs = dof.ndofs
@@ -165,7 +181,7 @@ function _solved_geometry(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector,
     end
     ψ, ∇ψ = fg(1)
     b1, gb1 = fg(2); b2, gb2 = fg(3); b3, gb3 = fg(4)
-    Q, _ = fg(5)
+    Q, ∇Q = fg(5)
     dβ = SMatrix{3, 3, Float64}(gb1[1], gb2[1], gb3[1], gb1[2], gb2[2], gb3[2], gb1[3], gb2[3], gb3[3])  # dβ[i,k]=∂_kβ^i
     γ̃d = conformal_metric(m, x)
     γ̃u = inverse_conformal_metric(m, x)
@@ -177,7 +193,21 @@ function _solved_geometry(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector,
                                 for i in 1:3, j in 1:3, k in 1:3)
     Ãup = (ψ^7 / (2 * Q)) * _Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u)
     Kij = ψ^(-2) * _lower(Ãup, γ̃d) + (K / 3) * γ
-    return (γ, ∂γ, Kij)
+    α = Q / ψ
+    dα = SVector{3, Float64}((∇Q[k] - α * ∇ψ[k]) / ψ for k in 1:3)
+    return (; α, dα, β = SVector{3, Float64}(b1, b2, b3), dβ, γ, ∂γ, K = Kij)
+end
+
+function _solved_geometry(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector, dof::DofHandler{3},
+                          mesh::Mesh{3}, refel::ReferenceElement, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    e, _ = locate_point(mesh, x)
+    if e == 0
+        f = adm_fields(m, x)                          # outside the domain: background
+        return (f.γ, f.∂γ, f.K)
+    end
+    f = solved_spacetime(m, U, dof, mesh, refel, x)
+    return (f.γ, f.∂γ, f.K)
 end
 
 """
