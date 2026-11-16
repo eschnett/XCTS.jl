@@ -106,6 +106,17 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         _check_solve(mesh; C = C, indep = indep)
     end
 
+    # The fixed lapse's reduced rows (independent DOFs only) and their matrix-free applies
+    # must give the same root as the assembled reduced Jacobian.
+    @testset "matrix-free solve = :lu solution (mortar, fixed lapse)" begin
+        _progress("mortar one-hole solve, fixed lapse")
+        mesh = make_one_hole_ball_mortar_mesh(Float64, 1.5, Inf, 4; M_f = 2, M_h = 1, M_i = 1, M_s = 1,
+                                              inner_bc = :dirichlet)
+        refel = ReferenceElement(Float64, 2); dof = DofHandler(mesh, 2)
+        C, indep = build_constraints(dof, mesh, refel)
+        _check_solve(mesh; C = C, indep = indep, lapse = :fixed)
+    end
+
     @testset "matrix-free solve = :lu solution (horizon Robin + shift BC)" begin
         _progress("shell AH + shift solve")
         _check_solve(make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :excision);

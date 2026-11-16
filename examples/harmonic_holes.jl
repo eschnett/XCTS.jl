@@ -12,6 +12,8 @@
 # Keys (defaults): d=8 (0: one hole at the origin, on harmonic_single.jl's mesh) mass=0.5
 #   R1=0.125 ell=d p=6 M=2 M_h=16 M_f=4 M_i=2 M_s=4 (pair) / L=0.25 A=0.5 (one hole)
 #   tol=1e-10 gmres_rtol=1e-12 maxit=30 horizon=1 save= sizeonly=0 verbose=0
+#   lapse=solved (extended XCTS, ∂_t K = 0) | fixed (standard XCTS: the densitized lapse
+#   αψ⁻⁶ of the free data, only the Hamiltonian and momentum constraints solved)
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
@@ -31,6 +33,7 @@ tol  = parse(Float64, opt("tol", "1e-10")); grtol = parse(Float64, opt("gmres_rt
 maxit = parse(Int, opt("maxit", "30"));  dohor = opt("horizon", "1") == "1"
 save = opt("save", "");                  sizeonly = opt("sizeonly", "0") == "1"
 verbose = opt("verbose", "0") == "1"
+lapsemode = Symbol(opt("lapse", "solved"))
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
 # The low-level constructor takes each component already in place: `centers` are the
@@ -44,15 +47,15 @@ mesh = d == 0 ?
     make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, Mt; M_f, M_h, M_i, M_s,
                                    inner_bc = :dirichlet, outer_bc = :dirichlet)
 refel = ReferenceElement(Float64, p)
-@printf("harmonic holes: %d at d=%g, mass %.3f each, ℓ=%g, R1=%.4f | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
-        length(centers), d, Mass, ell, R1, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
+@printf("harmonic holes: %d at d=%g, mass %.3f each, ℓ=%g, R1=%.4f, lapse %s | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
+        length(centers), d, Mass, ell, R1, lapsemode, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
         Threads.nthreads())
 flush(stdout)
 sizeonly && exit(0)
 
 t = @elapsed s = solve_xcts(m, mesh, p; mortar = true, horizon_bc = false, shift_bc = false,
                             init = :seed, linear = :matrix_free, globalization = :dogleg,
-                            tol, maxit, gmres_rtol = grtol, verbose)
+                            tol, maxit, gmres_rtol = grtol, verbose, lapse = lapsemode)
 h = s.result.history
 @printf("solve: converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
         s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),

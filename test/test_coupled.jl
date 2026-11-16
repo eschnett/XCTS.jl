@@ -97,4 +97,26 @@ end
     @test sk.relψ < 5e-4
     @test sk.relQ < 2e-3
     @test sk.relβ < 6e-2
+
+    # Fixed lapse (standard XCTS). Guards a wrong nodal row or Jacobian row: one exact hole
+    # solves both systems, so the fixed-lapse solve must reproduce the background as the
+    # extended one does, quadratically (a wrong Jacobian row costs iterations), with
+    # Q = α̃ψ⁷ at every free node, on the assembled and the matrix-free path alike.
+    mesh = make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet)
+    dof3 = DofHandler(mesh, 3)
+    X3 = dof_coords(dof3, mesh, ReferenceElement(Float64, 3))
+    bd3 = Set(boundary_dofs(dof3, mesh))
+    for lin in (:lu, :matrix_free)
+        sf = solve_xcts(mS, mesh, 3; linear = lin, lapse = :fixed)
+        # The matrix-free path stops on its ~1e-8 residual floor (in either mode), so ask
+        # for the quadratic descent rather than `converged`.
+        h = sf.result.history
+        @test length(h) ≥ 7 && h[7] < 1e-7
+        @test sf.relψ < 2 * s3.relψ && sf.relQ < 2 * s3.relQ && sf.relβ < 2 * s3.relβ
+        nd = sf.dof.ndofs
+        nodal = maximum(abs(sf.U[4nd + g] - XCTS._densitized_lapse(mS, X3[g]) * sf.U[g]^7)
+                        for g in 1:nd if all(isfinite, X3[g]) && !(g in bd3))
+        @test nodal ≤ sf.result.rnorm   # each nodal row is one component of the residual
+    end
+    @test_throws ArgumentError solve_xcts(mS, mesh, 2; lapse = :frozen)
 end

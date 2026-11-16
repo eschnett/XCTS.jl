@@ -425,6 +425,52 @@ function _shift_constraint_jac(U, gs::Vector{Int}, ss::Vector{SVector{3, Float64
     return sparse(II, JJ, VV, n, n)
 end
 
+# ---- Fixed lapse (standard XCTS) ----------------------------------------------------
+# With `lapse = :fixed` the densitized lapse α̃ = αψ⁻⁶ is free data, not solved for. The
+# five fields stay; each free Q row of the residual becomes the nodal equation
+#     Q_k − α̃_k ψ_k⁷ = 0 ,
+# so Q = αψ = α̃ψ⁷ at the nodes and Ã = (ψ⁷/2Q)(L̃β) = (1/2α̃)(L̃β) there: the Hamiltonian
+# and momentum constraints are standard XCTS's, whose ψ⁻⁷ term has the sign that makes the
+# solution unique, and the extended system's lapse equation (∂_t K = 0) is dropped.
+#
+# The rows are unweighted. Weighting them by ∫φ_g, to match the weak-form rows, made the
+# far field's rows (∫φ_g is large in the compactified shell) dominate ½‖R‖² through ψ⁷'s
+# second-order term, and Newton from the superposed pair's data stalled at its first
+# step. The vector has `nper` DOFs per field (`ndofs`, or `n_indep` in the mortar-reduced
+# space, where the rows go on independent DOFs only — a dependent DOF interpolates its
+# masters, so the nodal equation cannot also hold there).
+function _lapse_residual!(R::AbstractVector, U::AbstractVector, nper::Int,
+                          ks::Vector{Int}, at::Vector{Float64})
+    @inbounds for (i, k) in enumerate(ks)
+        R[4 * nper + k] = U[4 * nper + k] - at[i] * U[k]^7
+    end
+    return R
+end
+
+# The densitized lapse α̃ = αψ⁻⁶ of the background at a point. (A top-level function:
+# inside `solve_xcts` the keyword `lapse` shadows `lapse(m, x)`.)
+_densitized_lapse(m, x) = lapse(m, x) * conformal_factor(m, x)^(-6)
+
+# The rows of `_lapse_residual!`'s Jacobian: ∂/∂Q_k = 1, ∂/∂ψ_k = −7 α̃_k ψ_k⁶.
+function _lapse_jac(U::AbstractVector, nper::Int, ks::Vector{Int}, at::Vector{Float64}, n::Int)
+    II = Int[]; JJ = Int[]; VV = Float64[]
+    @inbounds for (i, k) in enumerate(ks)
+        row = 4 * nper + k
+        push!(II, row); push!(JJ, row); push!(VV, 1.0)
+        push!(II, row); push!(JJ, k); push!(VV, -7 * at[i] * U[k]^6)
+    end
+    return sparse(II, JJ, VV, n, n)
+end
+
+# The diagonal row mask of the lapse rows (1 on each replaced row).
+function _lapse_mask(nper::Int, ks::Vector{Int}, n::Int)
+    d = zeros(Float64, n)
+    for k in ks
+        d[4 * nper + k] = 1.0
+    end
+    return Diagonal(d)
+end
+
 # ---- Mortar (non-conforming mesh) coupling for the field-major coupled vector ----
 # The scalar constraint operator `C` (ndofs × n_indep, `u_full = C·u_indep`, from
 # `build_constraints`) is applied per field — the coupled constraint is the
@@ -531,11 +577,20 @@ about `spin_axis`, per hole centre c] + Ω₀ (n̂₀ × (x−COM)) [orbital cor
 `orbital_omega` about `orbital_axis`, COM = `orbital_center` or the hole centroid].
 Both terms are field-independent ⇒ they enter only the residual. The lapse Q = αψ
 stays Dirichlet to the background at the excision (the gauge choice).
+
+`lapse` chooses the system. `:solved` (the default) is the EXTENDED system: Q is solved
+from the lapse equation with ∂_t K = 0. `:fixed` is STANDARD XCTS: the densitized lapse
+α̃ = αψ⁻⁶ is free data, taken from the background (`lapse(m, x) · conformal_factor(m,
+x)⁻⁶`), and only the Hamiltonian and momentum constraints are solved; Q stays a field,
+tied to ψ by the nodal equation Q = α̃ψ⁷ (`_lapse_residual!`), so every consumer of the
+solution reads it as before (α = Q/ψ). For one exact hole the two agree. The extended
+system can lose its solution at a turning point for strong data (Pfeiffer and York
+2005), where the standard one is unique.
 """
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
                     horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
-                    lapse_bc::Symbol = :neumann,
+                    lapse_bc::Symbol = :neumann, lapse::Symbol = :solved,
                     spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
                     orbital_omega::Real = 0.0, orbital_axis = SVector(0.0, 0.0, 1.0),
                     orbital_center = nothing,
@@ -551,6 +606,10 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         "compactified-i⁰ domain uses the asymptotically-inertial frame (β→0 at i⁰), in which a " *
         "global corotation (SpEC's β→Ω₀×r) is not representable. Supply orbital motion via per-hole " *
         "boost velocities instead; use `spin_omega` for intrinsic horizon spin." maxlog=1
+    lapse in (:solved, :fixed) ||
+        throw(ArgumentError("lapse must be :solved (extended XCTS) or :fixed (standard XCTS, " *
+                            "the densitized lapse from the background), got :$lapse"))
+    fixed_lapse = lapse === :fixed
 
     refel = ReferenceElement(Float64, p)
     qr = QuadratureRule(refel, q)
@@ -630,21 +689,6 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         end
     end
 
-    function residual(U)
-        R = assemble_coupled_residual(U, dof, mesh, tq, w, Ji, P)
-        horizon_bc && (@views R[1:ndofs] .+= horizon_solved_load(hcache, U, ndofs))
-        if shift_bc
-            @inbounds for (k, g) in enumerate(shift_g)
-                c = U[4 * ndofs + g] / U[g]^3        # Q/ψ³
-                s = shift_s[k]; v = shift_vtan[k]
-                for i in 1:3
-                    R[i * ndofs + g] = U[i * ndofs + g] - c * s[i] - v[i]
-                end
-            end
-        end
-        return R
-    end
-
     dir = Dict{Int, Float64}()
     # ψ (field 1) is free under the horizon Robin BC; β (2,3,4) under the no-shear shift BC; the
     # lapse Q (field 5) under `lapse_bc`: `:neumann` (default, Cook–Pfeiffer Eq. 59) leaves Q
@@ -668,6 +712,29 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         for f in 1:NF
             dir[gidx(f, g, ndofs)] = fields[f]
         end
+    end
+
+    # Fixed lapse: the densitized lapse α̃ = αψ⁻⁶ of the background at every free Q node.
+    # On the Dirichlet nodes the background values already satisfy Q = α̃ψ⁷.
+    Mmat = assemble_mass(dof, mesh, tq)
+    _atilde(g) = _densitized_lapse(m, coords[g])
+    lapse_k = fixed_lapse ? [g for g in 1:ndofs if finite[g] && !haskey(dir, gidx(5, g, ndofs))] : Int[]
+    lapse_a = Float64[_atilde(g) for g in lapse_k]
+
+    function residual(U)
+        R = assemble_coupled_residual(U, dof, mesh, tq, w, Ji, P)
+        horizon_bc && (@views R[1:ndofs] .+= horizon_solved_load(hcache, U, ndofs))
+        if shift_bc
+            @inbounds for (k, g) in enumerate(shift_g)
+                c = U[4 * ndofs + g] / U[g]^3        # Q/ψ³
+                s = shift_s[k]; v = shift_vtan[k]
+                for i in 1:3
+                    R[i * ndofs + g] = U[i * ndofs + g] - c * s[i] - v[i]
+                end
+            end
+        end
+        fixed_lapse && _lapse_residual!(R, U, ndofs, lapse_k, lapse_a)
+        return R
     end
 
     # Initial guess: an explicit `u0` (e.g. a previous solution in a CONTINUATION
@@ -724,12 +791,15 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         end
     end
     Dmask = Diagonal(shift_rowmask)
+    Lmask = _lapse_mask(ndofs, lapse_k, n)
     # BC modification of a sparse bulk operator M (matches the residual's BCs): add the
     # apparent-horizon Robin Jacobian (ψ-rows coupled to (ψ,β,Q) via J̃(∂β)), then replace the
-    # excision β rows with the Killing-horizon shift constraint. Cheap — boundary/algebraic.
+    # excision β rows with the Killing-horizon shift constraint, and with a fixed lapse the
+    # free Q rows with the nodal Q = α̃ψ⁷ rows. Cheap — boundary/algebraic.
     _bc_modify(M, U) = begin
         horizon_bc && (M = M + horizon_solved_jac(hcache, U, ndofs, n))
         shift_bc && (M = M - Dmask * M + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
+        fixed_lapse && (M = M - Lmask * M + _lapse_jac(U, ndofs, lapse_k, lapse_a, n))
         M
     end
 
@@ -745,6 +815,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         jacobian = function (U)
             Hsp = horizon_bc ? horizon_solved_jac(hcache, U, ndofs, n) : nothing
             Ssp = shift_bc ? _shift_constraint_jac(U, shift_g, shift_s, ndofs, n) : nothing
+            Lsp = fixed_lapse ? _lapse_jac(U, ndofs, lapse_k, lapse_a, n) : nothing
             dgc = precompute_dg(U, dof, mesh, tq, Ji, P)   # cache dG once per iterate (matvec-invariant)
             fwd = function (v)
                 y = _bulk_jvp!(Vector{Float64}(undef, n), U, v, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _jvp_scratch)
@@ -755,6 +826,12 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     end
                     y .+= Ssp * v
                 end
+                if fixed_lapse
+                    @inbounds for g in lapse_k
+                        y[4 * ndofs + g] = 0.0
+                    end
+                    y .+= Lsp * v
+                end
                 return y
             end
             adj = function (x)
@@ -764,9 +841,15 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                         xm[i * ndofs + g] = 0.0
                     end
                 end
+                if fixed_lapse
+                    @inbounds for g in lapse_k
+                        xm[4 * ndofs + g] = 0.0
+                    end
+                end
                 y = _bulk_vjp!(Vector{Float64}(undef, n), U, xm, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _vjp_scratch)
                 Hsp === nothing || (y .+= transpose(Hsp) * xm)
                 Ssp === nothing || (y .+= transpose(Ssp) * x)
+                Lsp === nothing || (y .+= transpose(Lsp) * x)
                 return y
             end
             return (; U = U, fwd = fwd, adj = adj)
@@ -774,7 +857,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     else
         jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
         # Assembled BC Jacobians, consistent with the residual's boundary load / β-row replacement.
-        if horizon_bc || shift_bc
+        if horizon_bc || shift_bc || fixed_lapse
             base_jac = jacobian
             jacobian = U -> _bc_modify(base_jac(U), U)
         end
@@ -793,7 +876,6 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     # trust-region Powell dogleg on ½‖R‖² — the robust method for the stalling
     # strong-field binary: when the full Newton step would increase the residual (where
     # the line search collapses) it rotates toward steepest descent instead.
-    Mmat = assemble_mass(dof, mesh, tq)
     globalization in (:linesearch, :dogleg) ||
         throw(ArgumentError("globalization must be :linesearch or :dogleg, got :$globalization"))
     use_dogleg = globalization === :dogleg
@@ -840,11 +922,20 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         end
         zerodir_w = Dict{Int, Float64}(d => 0.0 for d in keys(dir_w))
         U0_w = _restrict_fields(U0, indepv, ndofs, nind)
+        # Fixed lapse: the nodal rows go on the reduced space's free INDEPENDENT Q DOFs,
+        # replacing the projected rows there (a dependent DOF interpolates its masters, so
+        # its own nodal equation cannot also hold; `C` is the identity on independent DOFs,
+        # so Uw[k] is the field's value at node indepv[k]).
+        lapse_kw = fixed_lapse ?
+            [k for (k, g) in enumerate(indepv) if finite[g] && !haskey(dir_w, 4 * nind + k)] : Int[]
+        lapse_aw = Float64[_atilde(indepv[k]) for k in lapse_kw]
+        Lmask_w = _lapse_mask(nind, lapse_kw, nw)
         residual_w = function (Uw)
             Uf = zeros(Float64, n)
             _lift_fields!(Uf, Uw, Cmat, ndofs, nind)
-            Rw = zeros(Float64, nw)
-            return _project_fields!(Rw, residual(Uf), Ct, ndofs, nind)
+            Rw = _project_fields!(zeros(eltype(Uf), nw), residual(Uf), Ct, ndofs, nind)
+            fixed_lapse && _lapse_residual!(Rw, Uw, nind, lapse_kw, lapse_aw)
+            return Rw
         end
         admissible_w = function (Uw)
             @inbounds for k in 1:nind
@@ -857,12 +948,31 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             # Reduced matrix-free operator: (Ccplᵀ J Ccpl) applied without assembling J. `jacobian_w`
             # returns the FULL-space forward/adjoint op at Uf = Ccpl·Uw; the reduced applies wrap it
             # with Ccpl / Ccplᵀ and restrict to the reduced free DOFs. LOR reduced likewise.
-            jacobian_w = Uw -> jacobian(_liftw(Uw))
+            # With a fixed lapse the reduced operator is (I − D)·Ccplᵀ J Ccpl + L_w: the reduced
+            # lapse rows replace the projected ones (`Lw` carried in the operator).
+            jacobian_w = Uw -> (KJ = jacobian(_liftw(Uw));
+                                fixed_lapse ? (; KJ..., Lw = _lapse_jac(Uw, nind, lapse_kw, lapse_aw, nw)) : KJ)
             free_w = findall(d -> !haskey(dir_w, d), 1:nw)
             _embw(x) = (xw = zeros(Float64, nw); @inbounds for (i, g) in enumerate(free_w); xw[g] = x[i]; end; xw)
             _projw(yf) = (yw = zeros(Float64, nw); _project_fields!(yw, yf, Ct, ndofs, nind); yw)
-            _Jfw(KJ, x) = _projw(KJ.fwd(_liftw(_embw(x))))[free_w]
-            _Jtfw(KJ, x) = _projw(KJ.adj(_liftw(_embw(x))))[free_w]
+            _Jfw(KJ, x) = begin
+                xw = _embw(x)
+                y = _projw(KJ.fwd(_liftw(xw)))
+                if fixed_lapse
+                    @inbounds for k in lapse_kw
+                        y[4 * nind + k] = 0.0
+                    end
+                    y .+= KJ.Lw * xw
+                end
+                y[free_w]
+            end
+            _Jtfw(KJ, x) = begin
+                xw = _embw(x)
+                xm = fixed_lapse ? xw - Lmask_w * xw : xw
+                y = _projw(KJ.adj(_liftw(xm)))
+                fixed_lapse && (y .+= transpose(KJ.Lw) * xw)
+                y[free_w]
+            end
             _mkprecw(Uf) = build_loworder_preconditioner(Uf, dof, mesh, refel, freedata;
                                bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau)
             _solvefw(KJ, rhs) = first(matfree_gmres((y, x) -> (y .= _Jfw(KJ, x)), rhs, length(free_w);
@@ -871,7 +981,10 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             linop_w = uw -> (KJ = jacobian_w(uw); (; applyJ = x -> _Jfw(KJ, x), applyJt = x -> _Jtfw(KJ, x),
                                                    newton_solve = rhs -> _solvefw(KJ, rhs)))
         else
-            jacobian_w = Uw -> sparse(transpose(Ccpl) * jacobian(_liftw(Uw)) * Ccpl)
+            jacobian_w = Uw -> begin
+                Jw = sparse(transpose(Ccpl) * jacobian(_liftw(Uw)) * Ccpl)
+                fixed_lapse ? Jw - Lmask_w * Jw + _lapse_jac(Uw, nind, lapse_kw, lapse_aw, nw) : Jw
+            end
             linsolve_w = (KJ, b) -> _full_lin(KJ, b, zerodir_w, nw)
             linop_w = nothing
         end
