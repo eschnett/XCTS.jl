@@ -14,10 +14,16 @@
 #   tol=1e-10 gmres_rtol=1e-12 maxit=30 horizon=1 save= sizeonly=0 verbose=0
 #   lapse=solved (extended XCTS, ∂_t K = 0) | fixed (standard XCTS: the densitized lapse
 #   αψ⁻⁶ of the free data, only the Hamiltonian and momentum constraints solved)
+#   ilu_scale=1 ilu_tau=0.01 precond_every=1 (the matrix-free preconditioner: scaled to unit
+#   diagonal before the ILU; rebuilt every that many Newton solves, or when GMRES fails)
+#   lor_full=0 (1: the preconditioner keeps the reaction terms and the field couplings)
+#   gmres_eta=0 (>0: inexact Newton, GMRES to the relative tolerance min(gmres_eta, ‖r‖))
+#   pseq= (e.g. 2,4,6: solve at each degree in turn, each from the last one's solution;
+#   the last is the run's p)
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
-using HexCGSEM: ReferenceElement
+using HexCGSEM: ReferenceElement, DofHandler
 using StaticArrays: SVector
 using Printf, Serialization
 
@@ -26,6 +32,7 @@ opt(k, d) = get(OPT, k, d)
 d    = parse(Float64, opt("d", "8"));     Mass = parse(Float64, opt("mass", "0.5"))
 R1   = parse(Float64, opt("R1", "0.125")); ell = parse(Float64, opt("ell", string(d == 0 ? Inf : d)))
 p    = parse(Int, opt("p", "6"));         Mt  = parse(Int, opt("M", "2"))
+pseq = parse.(Int, split(opt("pseq", string(p)), ","));  p = last(pseq)
 M_h  = parse(Int, opt("M_h", d == 0 ? "2" : "16")); M_f = parse(Int, opt("M_f", d == 0 ? "2" : "4"))
 M_i  = parse(Int, opt("M_i", "2"));       M_s = parse(Int, opt("M_s", "4"))
 L    = parse(Float64, opt("L", "0.25"));  A = parse(Float64, opt("A", "0.5"))
@@ -34,6 +41,9 @@ maxit = parse(Int, opt("maxit", "30"));  dohor = opt("horizon", "1") == "1"
 save = opt("save", "");                  sizeonly = opt("sizeonly", "0") == "1"
 verbose = opt("verbose", "0") == "1"
 lapsemode = Symbol(opt("lapse", "solved"))
+ilu_scale = opt("ilu_scale", "1") == "1"; precond_every = parse(Int, opt("precond_every", "1"))
+ilu_tau = parse(Float64, opt("ilu_tau", "0.01")); lor_full = opt("lor_full", "0") == "1"
+gmres_eta = parse(Float64, opt("gmres_eta", "0"))
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
 # The low-level constructor takes each component already in place: `centers` are the
@@ -53,13 +63,25 @@ refel = ReferenceElement(Float64, p)
 flush(stdout)
 sizeonly && exit(0)
 
-t = @elapsed s = solve_xcts(m, mesh, p; mortar = true, horizon_bc = false, shift_bc = false,
-                            init = :seed, linear = :matrix_free, globalization = :dogleg,
-                            tol, maxit, gmres_rtol = grtol, verbose, lapse = lapsemode)
-h = s.result.history
-@printf("solve: converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
-        s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),
-        s.dof.ndofs, t, Sys.maxrss() / 2^30)
+# A continuation in the degree (`pseq=2,4,6`): each stage starts from the last stage's
+# solution, interpolated onto the new degree (`transfer_solution`), so the expensive degrees
+# start near the root, where Newton is quadratic, instead of crawling from the free data.
+prev = nothing
+for pk in pseq
+    u0 = prev === nothing ? nothing :
+        transfer_solution(prev.U, prev.dof, mesh, DofHandler(mesh, pk), mesh, ReferenceElement(Float64, pk), m;
+                          refel_old = ReferenceElement(Float64, prev.p))
+    global t = @elapsed global s = solve_xcts(m, mesh, pk; mortar = true, horizon_bc = false, shift_bc = false,
+                                init = :seed, u0, linear = :matrix_free, globalization = :dogleg,
+                                tol, maxit, gmres_rtol = grtol, verbose, lapse = lapsemode,
+                                ilu_scale, precond_every, ilu_tau, lor_full, gmres_eta)
+    h = s.result.history
+    @printf("solve: p=%d converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
+            pk, s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),
+            s.dof.ndofs, t, Sys.maxrss() / 2^30)
+    flush(stdout)
+    global prev = (; U = s.U, dof = s.dof, p = pk)
+end
 @printf("  rel L² change from the free data: ψ %.3e  β %.3e  Q %.3e\n", s.relψ, s.relβ, s.relQ)
 flush(stdout)
 

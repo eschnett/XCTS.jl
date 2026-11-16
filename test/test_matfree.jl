@@ -78,6 +78,12 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         xp, sp = matfree_gmres((y, u) -> mul!(y, Jff, u), b, length(free); N = prec, rtol = 1e-8, itmax = 5000, memory = 300)
         @test sp.niter < su.niter ÷ 2                                    # LOR at least halves iterations
         @test norm(xp - (Jff \ b)) / norm(Jff \ b) < 1e-6                # correct solution
+        # Scaled to unit diagonal (a relative drop threshold): still a preconditioner of the
+        # same operator — guards a wrong S·(ILU)⁻¹·S apply.
+        precs = build_loworder_preconditioner(U, dof, mesh, refel, _fdc(m); free = free, τ = 1e-3, scale = true)
+        xs, ss = matfree_gmres((y, u) -> mul!(y, Jff, u), b, length(free); N = precs, rtol = 1e-8, itmax = 5000, memory = 300)
+        @test ss.niter < su.niter ÷ 2
+        @test norm(xs - (Jff \ b)) / norm(Jff \ b) < 1e-6
     end
 
     # A matrix-free solve must reproduce the assembled :lu solution (line-search & dogleg).

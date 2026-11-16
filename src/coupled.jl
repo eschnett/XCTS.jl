@@ -27,7 +27,7 @@ using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, 
                 boundary_dofs, assemble_mass, gauss_weights, gauss_jacobian_inv, precompute_gauss,
                 solve_dirichlet_lu, build_constraints
 using StaticArrays: SVector, SMatrix, SArray
-using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, Diagonal
+using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, Diagonal, norm
 using SparseArrays: sparse, SparseMatrixCSC, blockdiag, findnz
 using ForwardDiff: ForwardDiff
 using Krylov: gmres
@@ -471,6 +471,45 @@ function _lapse_mask(nper::Int, ks::Vector{Int}, n::Int)
     return Diagonal(d)
 end
 
+# ---- Lagged LOR preconditioner ------------------------------------------------------
+# Building the LOR preconditioner (assembly + ILU, both serial) dominates a matrix-free Newton
+# step on a large mesh. The Jacobian is applied exactly either way, so a preconditioner from an
+# earlier iterate only costs GMRES iterations, not Newton's convergence. `_lagged_solve`
+# reuses the last one for up to `every` solves, and rebuilds at once — and solves again — when
+# GMRES does not converge with a stale one.
+mutable struct _LaggedPrec
+    op::Any
+    uses::Int
+end
+_LaggedPrec() = _LaggedPrec(nothing, 0)
+
+#
+# With `eta > 0` the Newton step is inexact: GMRES's relative tolerance is ‖r‖ (the current
+# Newton residual, `rhs = −r`), capped at `eta` and never below `rtol`. Newton then still
+# converges superlinearly, and the early steps — far from the root, where a 1e-12 solve is
+# wasted — cost a fraction of the GMRES iterations.
+function _lagged_solve(lag::_LaggedPrec, every::Integer, mkprec, U, apply!, rhs, n::Int;
+                       rtol::Real, verbose::Bool, eta::Real = 0)
+    fresh = false
+    if lag.op === nothing || lag.uses >= every
+        lag.op = mkprec(U); lag.uses = 0; fresh = true
+    end
+    lag.uses += 1
+    rtol = eta > 0 ? max(rtol, min(eta, norm(rhs))) : rtol
+    # The relative residual GMRES reached (one more apply; only when verbose).
+    _rel(x) = (y = similar(rhs); apply!(y, x); norm(y - rhs) / norm(rhs))
+    t = @elapsed x, st = matfree_gmres(apply!, rhs, n; N = lag.op, rtol = rtol, memory = 200)
+    verbose && (@info "matfree-gmres" niter = st.niter solved = st.solved fresh rtol reached = _rel(x) seconds = t;
+                flush(stderr))
+    if !st.solved && !fresh
+        lag.op = mkprec(U); lag.uses = 1
+        t = @elapsed x, st = matfree_gmres(apply!, rhs, n; N = lag.op, rtol = rtol, memory = 200)
+        verbose && (@info "matfree-gmres (rebuilt)" niter = st.niter solved = st.solved reached = _rel(x) seconds = t;
+                    flush(stderr))
+    end
+    return x
+end
+
 # ---- Mortar (non-conforming mesh) coupling for the field-major coupled vector ----
 # The scalar constraint operator `C` (ndofs × n_indep, `u_full = C·u_indep`, from
 # `build_constraints`) is applied per field — the coupled constraint is the
@@ -586,6 +625,18 @@ tied to ψ by the nodal equation Q = α̃ψ⁷ (`_lapse_residual!`), so every co
 solution reads it as before (α = Q/ψ). For one exact hole the two agree. The extended
 system can lose its solution at a turning point for strong data (Pfeiffer and York
 2005), where the standard one is unique.
+
+The matrix-free path's preconditioner (`loworder.jl`) and its Newton steps:
+
+* `ilu_scale = true` factorizes it after scaling to unit diagonal, so that `ilu_tau` is a
+  relative drop threshold (`1e-3` is what worked for the harmonic pair; the default is
+  unscaled, as before).
+* `precond_every` rebuilds it every that many Newton solves (default 1, every solve), and at
+  once when GMRES does not converge with an older one (`_lagged_solve`).
+* `lor_full = true` keeps the reaction terms and the couplings between fields, not only the
+  principal part.
+* `gmres_eta > 0` makes the Newton steps inexact: GMRES stops at the relative tolerance ‖r‖,
+  capped at `gmres_eta` and never below `gmres_rtol`.
 """
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
@@ -599,6 +650,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     u0::Union{Nothing, AbstractVector} = nothing,
                     globalization::Symbol = :linesearch,
                     gmres_rtol::Real = 1.0e-8, linear::Symbol = :matrix_free, ilu_tau::Real = 0.01,
+                    ilu_scale::Bool = false, precond_every::Integer = 1, lor_full::Bool = false, gmres_eta::Real = 0,
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
@@ -888,9 +940,11 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             _Jf(KJ, x) = KJ.fwd(_emb(x))[freeidx]
             _Jtf(KJ, x) = KJ.adj(_emb(x))[freeidx]
             _mkprec(U) = build_loworder_preconditioner(U, dof, mesh, refel, freedata;
-                             bc_modify = M -> _bc_modify(M, U), free = freeidx, τ = ilu_tau)
-            _solvef(KJ, rhs) = first(matfree_gmres((y, x) -> (y .= _Jf(KJ, x)), rhs, length(freeidx);
-                                                   N = _mkprec(KJ.U), rtol = gmres_rtol, memory = 200))
+                             bc_modify = M -> _bc_modify(M, U), free = freeidx, τ = ilu_tau,
+                             scale = ilu_scale, full = lor_full, verbose = verbose)
+            lag = _LaggedPrec()
+            _solvef(KJ, rhs) = _lagged_solve(lag, precond_every, _mkprec, KJ.U, (y, x) -> (y .= _Jf(KJ, x)),
+                                             rhs, length(freeidx); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)
             ls = (KJ, b) -> _emb(_solvef(KJ, b[freeidx]))
             lop = u -> (KJ = jacobian(u); (; applyJ = x -> _Jf(KJ, x), applyJt = x -> _Jtf(KJ, x),
                                            newton_solve = rhs -> _solvef(KJ, rhs)))
@@ -974,9 +1028,11 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                 y[free_w]
             end
             _mkprecw(Uf) = build_loworder_preconditioner(Uf, dof, mesh, refel, freedata;
-                               bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau)
-            _solvefw(KJ, rhs) = first(matfree_gmres((y, x) -> (y .= _Jfw(KJ, x)), rhs, length(free_w);
-                                                    N = _mkprecw(KJ.U), rtol = gmres_rtol, memory = 200))
+                               bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau,
+                               scale = ilu_scale, full = lor_full, verbose = verbose)
+            lagw = _LaggedPrec()
+            _solvefw(KJ, rhs) = _lagged_solve(lagw, precond_every, _mkprecw, KJ.U, (y, x) -> (y .= _Jfw(KJ, x)),
+                                              rhs, length(free_w); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)
             linsolve_w = (KJ, b) -> _embw(_solvefw(KJ, b[free_w]))
             linop_w = uw -> (KJ = jacobian_w(uw); (; applyJ = x -> _Jfw(KJ, x), applyJt = x -> _Jtfw(KJ, x),
                                                    newton_solve = rhs -> _solvefw(KJ, rhs)))

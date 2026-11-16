@@ -12,8 +12,8 @@
 
 using ForwardDiff: ForwardDiff
 using StaticArrays: SVector, MVector, MMatrix
-using LinearAlgebra: det, transpose, ldiv!
-using SparseArrays: sparse, SparseMatrixCSC
+using LinearAlgebra: det, transpose, ldiv!, diag, Diagonal
+using SparseArrays: sparse, SparseMatrixCSC, nnz
 using HexCGSEM: node_coords
 using HexMeshes: trilinear_shape, trilinear_dshape, trilinear_map, trilinear_jacobian
 using IncompleteLU: ilu
@@ -136,19 +136,43 @@ end
 
 """
     build_loworder_preconditioner(U, dof, mesh, refel, freedata; bc_jac = nothing,
-                                  Ccpl = nothing, free, τ = 0.01) → _PrecOp
+                                  Ccpl = nothing, free, τ = 0.01, scale = false) → _PrecOp
 
 Assemble the LOR operator (+ optional sparse BC Jacobian `bc_jac`, e.g. horizon-Robin / shift),
 optionally reduce it to the mortar-independent space (`Ccpl` = `blockdiag(Cmat×NF)`), restrict to the
 `free` DOFs, ILU-factorize, and return a `_PrecOp` applying `M_lo_ff⁻¹` (approx) via `ldiv!`.
+
+With `scale = true` the matrix is first scaled symmetrically to unit diagonal,
+`S M S` with `S = |diag M|^{-1/2}`, and the preconditioner applies `S (ILU(S M S))⁻¹ S`.
+IncompleteLU's drop rule is ABSOLUTE (`|value| ≥ τ` is kept), and the LOR entries scale with
+the cell size: unscaled, the compactified far field (huge cells) dropped nothing — there the
+"incomplete" factorization was a near-complete LU, hours on a pair mesh at p ≥ 4 — while the
+fine shells near the holes dropped nearly everything. Scaled, `τ` is a relative threshold.
 """
 function build_loworder_preconditioner(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
                                        refel, freedata; bc_modify = identity, Ccpl = nothing,
-                                       free::AbstractVector{Int}, τ::Real = 1.0e-3, full::Bool = false)
-    M = assemble_loworder_jacobian(U, dof, mesh, refel, freedata; full = full)
-    M = bc_modify(M)                                       # add horizon-Robin / shift BC rows
-    Ccpl === nothing || (M = transpose(Ccpl) * M * Ccpl)   # mortar reduce (sparse ⇒ cheap)
-    Mff = M[free, free]
-    F = ilu(Mff; τ = Float64(τ))
-    return _PrecOp((y, x) -> ldiv!(y, F, x), length(free))
+                                       free::AbstractVector{Int}, τ::Real = 1.0e-3, full::Bool = false,
+                                       scale::Bool = false, verbose::Bool = false)
+    ta = @elapsed begin
+        M = assemble_loworder_jacobian(U, dof, mesh, refel, freedata; full = full)
+        M = bc_modify(M)                                       # add horizon-Robin / shift BC rows
+        Ccpl === nothing || (M = transpose(Ccpl) * M * Ccpl)   # mortar reduce (sparse ⇒ cheap)
+        Mff = M[free, free]
+    end
+    n = length(free)
+    local op, F
+    tf = @elapsed if scale
+        d = abs.(diag(Mff))
+        s = [di > 0 ? 1 / sqrt(di) : 1.0 for di in d]
+        S = Diagonal(s)
+        F = ilu(S * Mff * S; τ = Float64(τ))
+        tmp = Vector{Float64}(undef, n)
+        op = _PrecOp((y, x) -> (tmp .= s .* x; ldiv!(y, F, tmp); y .*= s; y), n)
+    else
+        F = ilu(Mff; τ = Float64(τ))
+        op = _PrecOp((y, x) -> ldiv!(y, F, x), n)
+    end
+    verbose && @info "LOR preconditioner" n nnz_M = nnz(Mff) nnz_LU = nnz(F.L) + nnz(F.U) scale τ assemble_s = ta ilu_s = tf
+    verbose && flush(stderr)
+    return op
 end

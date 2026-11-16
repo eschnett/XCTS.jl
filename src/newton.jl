@@ -162,6 +162,7 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
             end
             push!(history, rnorm)
             verbose && @info "dogleg: step" k Δ rnorm
+            verbose && flush(stderr)
         end
         return NewtonResult{T}(u, done(rnorm), length(history) - 1, rnorm, history)
     end
