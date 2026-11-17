@@ -194,7 +194,8 @@ end
 # an excision-adjacent shell of `nshell` boundary node-layers dropped from the L∞.
 function _element_constraint_acc(getfields, refel::ReferenceElement, Jij::Array{SMatrix{3,3,Float64,9},3},
                                  detJ::Array{Float64,3}, xnode::Array{SVector{3,Float64},3},
-                                 rmin::Float64, rmax::Float64, N::Int)
+                                 rmin::Float64, rmax::Float64, N::Int;
+                                 center::SVector{3,Float64} = zero(SVector{3,Float64}))
     D = refel.D
     w = refel.weights
     JiT = Array{SMatrix{3,3,Float64,9},3}(undef, N, N, N)
@@ -236,7 +237,7 @@ function _element_constraint_acc(getfields, refel::ReferenceElement, Jij::Array{
     sumH2 = 0.0; sumM2 = 0.0; vol = 0.0; maxH = 0.0; maxM = 0.0
     sumH2_uw = 0.0; sumM2_uw = 0.0; ncnt = 0        # UNWEIGHTED (equal-per-node) sums + count
     @inbounds for k in 1:N, j in 1:N, i in 1:N
-        r = sqrt(sum(abs2, xnode[i, j, k]))
+        r = sqrt(sum(abs2, xnode[i, j, k] - center))
         (r < rmin || r > rmax) && continue
         γ = γf[i, j, k]; K = Kf[i, j, k]
         ∂γ = ∂γ_nodal[i, j, k]; ∂K = ∂K_nodal[i, j, k]
@@ -263,7 +264,9 @@ Domain norms of the independent ADM constraints over `mesh` at degree `refel.p`:
 non-conforming/mortar meshes — no hanging-node double count). `source=:solved`
 reconstructs (γ,K) from the coupled solution `U=[ψ;β¹;β²;β³;Q]`; `source=:analytic`
 samples the free data of `m`. Both differentiate the fields by the SAME nodal
-spectral differentiation, so the two are directly comparable on one mesh.
+spectral differentiation, so the two are directly comparable on one mesh. The radial
+window `rmin ≤ |x − center| ≤ rmax` is about `center` (default the origin), so a shell
+about one hole of a pair is `center = c_A`.
 
 Pass `per_element=true` to additionally return per-element residual fields
 `(; elem_L2_H, elem_L2_M, elem_volume, elem_Linf_H, elem_Linf_M)` (length `Ne`,
@@ -282,7 +285,7 @@ element-internal RMS and are unaffected by `weighting`.
 function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, refel::ReferenceElement;
                           source::Symbol = :solved, U = nothing, rmin::Real = 0.0, rmax::Real = Inf,
                           dof::DofHandler{3} = DofHandler(mesh, refel.p), per_element::Bool = false,
-                          weighting::Symbol = :volume)
+                          weighting::Symbol = :volume, center = SVector(0.0, 0.0, 0.0))
     source in (:solved, :analytic) || throw(ArgumentError("source must be :solved or :analytic"))
     (source === :solved && U === nothing) && throw(ArgumentError("source=:solved needs U"))
     weighting in (:volume, :node, :element) ||
@@ -291,7 +294,7 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
     nl = dof.nlocal
     ndofs = dof.ndofs
     nodes = refel.nodes
-    rmn = Float64(rmin); rmx = Float64(rmax)
+    rmn = Float64(rmin); rmx = Float64(rmax); c0 = SVector{3,Float64}(center[1], center[2], center[3])
     sH2 = 0.0; sM2 = 0.0; vol = 0.0; maxH = 0.0; maxM = 0.0; nskip = 0
     # Alternative (compactification-robust) global weightings, accumulated alongside the
     # physical-volume integral: `:node` = equal weight per collocation node
@@ -326,8 +329,8 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
         end
         # Skip elements touching i⁰ (compactified outer face → non-finite coordinate /
         # Jacobian) and any element fully outside the radial window.
-        if !finite || all(sqrt(sum(abs2, xnode[i, j, k])) > rmx for k in 1:N, j in 1:N, i in 1:N) ||
-           all(sqrt(sum(abs2, xnode[i, j, k])) < rmn for k in 1:N, j in 1:N, i in 1:N)
+        if !finite || all(sqrt(sum(abs2, xnode[i, j, k] - c0)) > rmx for k in 1:N, j in 1:N, i in 1:N) ||
+           all(sqrt(sum(abs2, xnode[i, j, k] - c0)) < rmn for k in 1:N, j in 1:N, i in 1:N)
             nskip += 1
             continue
         end
@@ -365,7 +368,7 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
             end
         end
         eH2, eM2, ev, eMaxH, eMaxM, eH2u, eM2u, ecnt =
-            _element_constraint_acc(getfields, refel, Jij, detJ, xnode, rmn, rmx, N)
+            _element_constraint_acc(getfields, refel, Jij, detJ, xnode, rmn, rmx, N; center = c0)
         sH2 += eH2; sM2 += eM2; vol += ev
         maxH = max(maxH, eMaxH); maxM = max(maxM, eMaxM)
         sH2u += eH2u; sM2u += eM2u; ncnt += ecnt
@@ -395,7 +398,7 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
 end
 
 """
-    constraint_norms_exact(m, mesh, refel; rmin=0, rmax=Inf) -> NamedTuple
+    constraint_norms_exact(m, mesh, refel; rmin=0, rmax=Inf, center=0) -> NamedTuple
 
 The EXACT analytic-free-data constraint norms: `H` and `|M|` of the analytic metric
 `m` evaluated at the mesh GLL nodes via the point methods (`hamiltonian_constraint`,
@@ -406,11 +409,11 @@ constraints" baseline, integrated with the GLL quadrature (same window/skip rule
 [`constraint_norms`]).
 """
 function constraint_norms_exact(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, refel::ReferenceElement;
-                                rmin::Real = 0.0, rmax::Real = Inf)
+                                rmin::Real = 0.0, rmax::Real = Inf, center = SVector(0.0, 0.0, 0.0))
     N = refel.p + 1
     nodes = refel.nodes
     w = refel.weights
-    rmn = Float64(rmin); rmx = Float64(rmax)
+    rmn = Float64(rmin); rmx = Float64(rmax); c0 = SVector{3,Float64}(center[1], center[2], center[3])
     sH2 = 0.0; sM2 = 0.0; vol = 0.0; maxH = 0.0; maxM = 0.0; nskip = 0
     for e in 1:mesh.Ne
         @inbounds for k in 1:N, j in 1:N, i in 1:N
@@ -418,7 +421,7 @@ function constraint_norms_exact(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3
             xp, J = element_point_and_jac(mesh, e, ξ)
             x = SVector{3,Float64}(xp[1], xp[2], xp[3])
             dJ = det(J)
-            r = sqrt(sum(abs2, x))
+            r = sqrt(sum(abs2, x - c0))
             (all(isfinite, x) && isfinite(dJ) && abs(dJ) > 0) || (nskip += 1; continue)
             (r < rmn || r > rmx) && continue
             H = hamiltonian_constraint(m, x)
