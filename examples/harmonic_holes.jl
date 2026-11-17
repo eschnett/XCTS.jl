@@ -19,7 +19,7 @@
 #   lor_full=0 (1: the preconditioner keeps the reaction terms and the field couplings)
 #   gmres_eta=0 (>0: inexact Newton, GMRES to the relative tolerance min(gmres_eta, ‖r‖))
 #   pseq= (e.g. 2,4,6: solve at each degree in turn, each from the last one's solution;
-#   the last is the run's p)
+#   the last is the run's p)  u0file= (start the sequence from a saved solution)
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
@@ -67,6 +67,17 @@ sizeonly && exit(0)
 # solution, interpolated onto the new degree (`transfer_solution`), so the expensive degrees
 # start near the root, where Newton is quadratic, instead of crawling from the free data.
 prev = nothing
+# `u0file=<file>`: the continuation starts from a saved solution (`save=`) on the same
+# mesh, at its own degree, instead of from the free data — `pseq=10` after a `p = 8` run.
+if haskey(OPT, "u0file")
+    sv = deserialize(OPT["u0file"])
+    sv.mesh.Ne == mesh.Ne && sv.R1 == R1 && sv.d == d ||
+        error("u0file: the saved solution is on another mesh (Ne $(sv.mesh.Ne), R1 $(sv.R1), d $(sv.d)) " *
+              "than this run's (Ne $(mesh.Ne), R1 $R1, d $d)")
+    prev = (; U = sv.U, dof = sv.dof, p = sv.p)
+    @printf("starting from %s (p = %d)\n", OPT["u0file"], sv.p)
+    flush(stdout)
+end
 for pk in pseq
     u0 = prev === nothing ? nothing :
         transfer_solution(prev.U, prev.dof, mesh, DofHandler(mesh, pk), mesh, ReferenceElement(Float64, pk), m;
