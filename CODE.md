@@ -1,0 +1,174 @@
+# XCTS.jl — design
+
+The current design of the package and the reasons for it. For users, see
+[README.md](README.md); for how the package got here, see [HISTORY.md](HISTORY.md).
+
+## Contents
+
+- [Purpose and requirements](#purpose-and-requirements)
+  - [What is solved](#what-is-solved)
+  - [Accuracy and diagnostics](#accuracy-and-diagnostics)
+- [Method](#method)
+  - [Discretization](#discretization)
+  - [Free data ("background") and ansatz](#free-data-background-and-ansatz)
+  - [Initial guess (Newton)](#initial-guess-newton)
+  - [Boundary conditions](#boundary-conditions)
+- [Code structure](#code-structure)
+- [Tests](#tests)
+- [Measurements](#measurements)
+- [Known limitations](#known-limitations)
+
+## Purpose and requirements
+
+Solve the constraint equations of general relativity in the XCTS (Extended
+Conformal Thin-Sandwich) formulation, producing high-accuracy binary-black-hole
+initial data.
+
+### What is solved
+
+- The five XCTS fields: conformal factor ψ, shift βⁱ, and Q = αψ.
+- Support either a single black hole (for testing) or two black holes, on a
+  domain compactified to spatial infinity i⁰.
+
+**Inconsistent:** this section and [Free data](#free-data-background-and-ansatz) describe
+solved lapse and superposed Kerr-Schild free data only, while `solve_xcts` also has
+`lapse = :fixed` (standard XCTS: the densitized lapse αψ⁻⁶ of the free data, only the
+Hamiltonian and momentum constraints solved), and `examples/harmonic_*.jl` use superposed
+`SpacetimeMetrics.Harmonic` free data with a Dirichlet inner boundary
+(`horizon_bc = false`).
+
+### Accuracy and diagnostics
+
+- For each setup (positions, masses, spins, …), choose a reasonable mesh (vary it
+  to confirm it is at least roughly optimal) and solve to an accuracy of about
+  10⁻¹⁰.
+- Measure the ADM constraints (independently evaluated, `constraints.jl`) to
+  ensure correctness.
+- Report the ADM mass, linear momentum, and angular momentum (`adm_quantities`,
+  surface integral at i⁰) and the masses and spins of the individual black holes
+  (`horizon_quantities`). Note that
+  M_ADM < M_AH (single or common horizon) or M_ADM < M_AH1 + M_AH2 is physically
+  possible because the binding energy is negative.
+
+The diagnostic functions:
+
+* `constraint_norms` / `constraint_norms_exact` — the Hamiltonian and momentum constraints
+  evaluated through an **independent** code path (not the XCTS operator).
+* `adm_quantities` — ADM mass and spin from a surface integral at i⁰.
+* `apparent_horizon` / `horizon_quantities` — horizon area, irreducible / Christodoulou
+  mass, and Korzyński spin, on the background or the solved data.
+
+## Method
+
+### Discretization
+
+- **Meshes:** mortar meshes with excised sphere(s) from HexMeshes —
+  `make_one_hole_ball_mortar_mesh` / `make_two_hole_ball_mortar_mesh`, with the
+  outer radius `R2 = Inf` so the outer boundary is i⁰. The non-conforming mortar
+  coupling lets the fine near-hole resolution decouple from a coarse far field.
+- **Operators:** HexCGSEM continuous-Galerkin spectral elements.
+- **Linear solver:** **matrix-free Newton–Krylov** (`linear = :matrix_free`, the default).
+  Each Newton step applies the coupled Jacobian without assembling it — a forward JVP
+  (ForwardDiff of the residual's pointwise tangent) and adjoint VJP (its transpose), driving
+  GMRES preconditioned by a **sparse low-order-refined (LOR) operator**: a trilinear-`Q1`
+  discretization of the operator's principal part on the GLL collocation nodes (O(DOFs) memory,
+  ILU-factored). This avoids the O((p+1)⁶) assembled-Jacobian memory wall — e.g. p=6 single-BH
+  (~3×10⁵ coupled DOFs) runs in ≈9 GB, on a laptop, where the assembled path needs tens of GB.
+  Both `globalization = :linesearch` and `:dogleg` (adjoint-based Cauchy step) work matrix-free.
+  The assembled paths — `linear = :ilu_gmres` (ILU-GMRES) and `:lu` (direct UMFPACK) — are kept
+  for small single-BH validation (`:lu` reaches machine precision); the full Jacobian is
+  assembled only on those paths.
+
+Why this stack: the conformal Laplacian `∇̃²` of the XCTS system is a
+**variable-coefficient** elliptic operator with coefficient `γ̃⁻¹(x)` (the inverse
+conformal metric). On the spectral-element stack this is a small extension of the
+constant-coefficient stiffness — the element Jacobian already carries the curvilinear and
+compactifying geometry, so the coefficient is just evaluated at the (strictly interior)
+Gauss points. The pointwise nonlinearity (ψ⁵, ψ⁻⁷) gives an analytic, cheap
+pointwise-tangent Jacobian. The **mortar** mesh decouples the fine near-hole resolution
+from a coarse far field (the quality fix the conforming two-ball frustum O-grid could not
+provide), and preconditioned Newton–Krylov is the resolution-scalable solver that
+production XCTS codes use in place of a global direct factorization; doing it matrix-free
+keeps memory O(DOFs) at high p. The structured, exact-geometry discretization replaces an
+earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
+
+### Free data ("background") and ansatz
+
+- Superpose two Kerr-Schild black holes using the SpEC "direct-K" construction
+  (`SuperposedKerrSchildSpEC`): the conformal metric γ̃ from the 3+1-ADM
+  reassembly of the superposed holes, and the mean curvature directly as
+  K = Σₐ wₐ Kₐ, with a Gaussian attenuation wₐ = exp(−|x − cₐ|² / ℓ²),
+  attenuation width ℓ ≈ the separation d.
+- Arbitrary per-hole masses and spins; positions are free parameters.
+- A single hole reduces to bare Kerr-Schild (width = Inf; SpEC ≡ 3+1 for one hole).
+- **Mass convention:** the individual (bare) masses sum to 1 — e.g. M₁ = M₂ = ½
+  for the equal-mass binary, M = 1 for the single hole.
+
+### Initial guess (Newton)
+
+- The superposed background itself (`init = :seed`). For a separation sweep, walk
+  the initial guess from well-separated to close holes (warm-start from the
+  previous separation; see `examples/continuation_separation.jl`).
+
+### Boundary conditions
+
+- **Inner (excision) — SpEC isolated-horizon conditions (Cook–Pfeiffer 2004)** placing
+  the apparent horizon on the excision sphere:
+  - ψ: the θ = 0 apparent-horizon Robin condition (CP Eq. 48), evaluated with the
+    **solved** extrinsic curvature (J̃ = h̃ⁱʲKᵢⱼ from Ã = (ψ⁷/2Q)L̃β), so the excision is a
+    MOTS of the *solution* — nonlinear and coupled to β,ψ,Q (`horizon_bc`).
+  - shift: the no-shear condition βⁱ = α s̃ⁱ + β∥ⁱ, with normal part β⊥ = α
+    (Killing/isolated horizon at rest) and tangential part β∥ = Ω_spin (â × (x − c))
+    [intrinsic spin] — a conformal-Killing (shear-free) rotation of the round excision
+    sphere (`shift_bc`). No orbital-corotation term (see the outer/frame note below).
+  - lapse: **Neumann ∂_s(αψ) = 0** (CP Eq. 59; `lapse_bc = :neumann`, the default), so the
+    lapse responds to the companion; `:dirichlet` (pin to background) is also available.
+- **Outer (i⁰):** Dirichlet ψ = 1, βⁱ = 0, Q = 1 — the asymptotically-INERTIAL frame.
+  SpEC's corotating outer shift βⁱ → (Ω₀ × r)ⁱ diverges at i⁰ and is not representable
+  under compactification; orbital motion is instead carried by per-hole boost velocities.
+  (`orbital_omega` is deprecated/ignored.) Asymptotic flatness is placed exactly by the
+  compactified mesh.
+
+## Code structure
+
+- `src/XCTS.jl` — module, includes, exports; its docstring lists what each file does.
+- `src/freedata.jl` — superposed Kerr-Schild free data and XCTS conformal fields.
+- `src/horizon_bc.jl` — Cook–Pfeiffer θ = 0 apparent-horizon Robin condition on ψ.
+- `src/newton.jl` — `_newton_core`, line-search / dogleg Newton engine.
+- `src/coupled.jl` — `solve_xcts`, the 5-field coupled solve (main entry point).
+- `src/matfree.jl`, `src/loworder.jl` — matrix-free JVP/VJP and the sparse low-order
+  (Q1-on-GLL) ILU preconditioner.
+- `src/constraints.jl` — Hamiltonian/momentum constraints via an **independent** code
+  path; never reuse the XCTS operator here, or the check is no longer independent.
+- `src/adm.jl` — ADM mass, linear and angular momentum at i⁰.
+- `src/diagnostics.jl` — apparent horizons, horizon masses and spins.
+- `src/transfer.jl` — mesh-to-mesh warm-start transfer.
+- `src/adaptive.jl` — `solve_xcts_adaptive`, automated h/p mesh adaptation.
+- `examples/` — driver scripts (single BH, binary, separation continuation, adaptive,
+  harmonic free data); options are passed as `key=value` arguments or `XCTS_*` env vars.
+- `analysis/` — physics validation report and checks.
+
+Several dependencies are sibling checkouts under `~/src/jl/`, wired via `[sources]` in
+`Project.toml`: `HexMeshes`, `HexCGSEM`, `SpacetimeMetrics`, `ApparentHorizonFinder`,
+`KorzynskiSpin.jl`, `AbstractSphericalHarmonics.jl`. Changes to meshes, operators or
+metrics may belong in those packages rather than here.
+
+## Tests
+
+`Pkg.test()` covers the single-BH machine-precision solves, the isolated-horizon BCs (on
+conforming and mortar meshes), the independent constraint / ADM diagnostics, and a binary
+setup smoke test (the full binary solve is gated behind the `XCTS_RUN_BINARY` env var).
+
+## Measurements
+
+Convergence, the comparison to SpEC, the independent constraint evaluation and the
+mass/spin diagnostics are in [analysis/REPORT.md](analysis/REPORT.md).
+
+**Inconsistent:** `analysis/REPORT.md` describes the supported path as using ILU-GMRES,
+while [Discretization](#discretization) gives `linear = :matrix_free` as the default.
+
+## Known limitations
+
+The single black hole reaches machine precision; the close common-horizon binary meets a
+compactness ceiling set by the superposed seed. Details are in
+[README.md](README.md#status).

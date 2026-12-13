@@ -5,7 +5,7 @@ Solve the Einstein constraint equations in the Extended Conformal Thin-Sandwich
 (XCTS) formulation for binary (or single, for testing) superposed-Kerr-Schild black
 holes, discretized with the continuous-Galerkin spectral-element operators of
 `HexCGSEM` on the non-conforming **mortar** meshes of `HexMeshes`, compactified to
-spatial infinity i⁰. See `GOAL.md` for the supported configuration.
+spatial infinity i⁰. See `CODE.md` for the supported configuration.
 
 # Layers
 

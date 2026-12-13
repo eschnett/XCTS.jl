@@ -2,7 +2,7 @@
 
 *Physical validation of the binary-black-hole initial data produced by `XCTS.jl` in its
 cleaned, single-supported-path form (mortar mesh + SpEC free data + isolated-horizon
-excision BCs + ILU-GMRES; see [`../GOAL.md`](../GOAL.md)): convergence, comparison to the
+excision BCs + ILU-GMRES; see [`../CODE.md`](../CODE.md#purpose-and-requirements)): convergence, comparison to the
 same-approach SpEC code, independent ADM-constraint evaluation, and horizon/spin
 diagnostics.*
 

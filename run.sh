@@ -5,7 +5,7 @@
 #   bash run.sh binary [d p Ω₀] # examples/solve_binary_bh.jl (one binary solve)
 #   bash run.sh cont [p]        # examples/continuation_separation.jl (walk d: separated → close)
 #   bash run.sh adaptive [mode] # examples/solve_xcts_adaptive.jl (automated mesh adaptation; mode=single|binary)
-# Default task: test. ILU-GMRES keeps memory bounded; OpenBLAS spans both sockets for
+# Default task: test. Matrix-free Newton–Krylov keeps memory bounded; OpenBLAS spans both sockets for
 # any direct-LU frontal work.
 export JULIA_DEPOT_PATH=/home/eschnetter/claude/depot
 export JULIA_EXCLUSIVE=1
