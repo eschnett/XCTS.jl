@@ -1,0 +1,22 @@
+# The test suite. On Symmetry it includes the full binary solve (`XCTS_RUN_BINARY`), which is
+# too large for a laptop; the laptop runs the rest (~5 min at 4 threads). Replaces
+# `run.sh test`.
+#
+#     simlaunch snapshot . --study <study> --note "<what it is for>"
+#     simlaunch prepare <study> --site symmetry --spec jobs/test.toml
+#     simlaunch submit <study> jobs/test.toml --site symmetry
+name = "test"
+description = "XCTS test suite"
+env = "test"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "1:00:00"
+blas_threads = 64                   # for the direct-LU validation solves
+vars = { XCTS_RUN_BINARY = "1" }
+
+[site.local]
+threads = 4
+
+[[run]]
+label = "suite"
+cmd = "test/runtests.jl"

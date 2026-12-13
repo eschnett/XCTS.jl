@@ -1,0 +1,16 @@
+# Single-BH validation: spectral p-convergence of the coupled solve toward the analytic
+# Kerr-Schild background, with the direct LU (examples/solve_single_bh.jl). Replaces
+# `run.sh single`.
+name = "single"
+description = "XCTS single-BH convergence"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "1:00:00"
+blas_threads = 64                   # the direct LU's frontal work
+
+[site.local]
+threads = 4
+
+[[run]]
+label = "single"
+cmd = "examples/solve_single_bh.jl"

@@ -1,5 +1,7 @@
 # XCTS.jl
 
+[![CI](https://github.com/eschnett/XCTS.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/eschnett/XCTS.jl/actions/workflows/CI.yml)
+
 High-accuracy initial data for the Einstein equations: solve the constraints in the
 **Extended Conformal Thin-Sandwich (XCTS)** formulation for binary (or single, for
 testing) black holes, discretized with the continuous-Galerkin spectral-element
@@ -45,7 +47,8 @@ For a binary, use `SuperposedKerrSchildSpEC` (direct-K, attenuation width ≈ se
 `globalization = :dogleg`). See
 [`examples/solve_single_bh.jl`](examples/solve_single_bh.jl) and
 [`examples/solve_binary_bh.jl`](examples/solve_binary_bh.jl). Binaries are large — run them
-on a 64-core node (`bash copy-to-symmetry.sh`, then `launch.sh` / `run.sh`); the close
+on a 64-core node (the [SimLaunch](https://github.com/eschnett/SimLaunch.jl) job specs in
+[`jobs/`](jobs/)); the close
 common-horizon binary is approached with the separation continuation
 [`examples/continuation_separation.jl`](examples/continuation_separation.jl).
 

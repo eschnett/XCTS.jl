@@ -146,6 +146,7 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
 - `src/adaptive.jl` — `solve_xcts_adaptive`, automated h/p mesh adaptation.
 - `examples/` — driver scripts (single BH, binary, separation continuation, adaptive,
   harmonic free data); options are passed as `key=value` arguments or `XCTS_*` env vars.
+- `jobs/` — SimLaunch job specs for cluster and laptop runs of the tests and examples.
 - `analysis/` — physics validation report and checks.
 
 Several dependencies are sibling checkouts under `~/src/jl/`, wired via `[sources]` in

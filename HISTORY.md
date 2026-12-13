@@ -7,6 +7,8 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Origin](#origin)
 - [Linear solver](#linear-solver)
 - [Documentation](#documentation)
+- [Cluster runs](#cluster-runs)
+- [Repository](#repository)
 
 ## Origin
 
@@ -28,3 +30,19 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
 - 2026-12-13: the markdown was reorganized into `README.md`, `CLAUDE.md`, `CODE.md` and
   `HISTORY.md`; the former `GOAL.md` (the package's goal and supported configuration) was
   merged into [CODE.md](CODE.md#purpose-and-requirements).
+
+## Cluster runs
+
+- Until 2026-12-13, cluster runs went through `copy-to-symmetry.sh` (rsync of the checkout
+  to a fixed tree on Symmetry), `launch.sh` (`srun` on one exclusive 64-core node,
+  `amddebugq` for an hour by default) and `run.sh <task>` (precompile, then the task).
+- 2026-12-13: the tasks became SimLaunch specs in `jobs/` (`test`, `single`, `binary`,
+  `continuation`, `adaptive`), with the same node, threads, BLAS threads and variables.
+  Snapshots must come from the main checkout: SimLaunch places a worktree's project
+  apart from its `[sources]` siblings.
+
+## Repository
+
+- 2026-12-13: the repository was published as https://github.com/eschnett/XCTS.jl
+  (public; `main` pushed), with GitHub CI for the test suite. The Julia floor was
+  raised from 1.10 to 1.11, which `[sources]` and three of the siblings need.

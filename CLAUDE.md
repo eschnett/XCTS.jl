@@ -45,10 +45,25 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
   gives its arguments (`key=value` or `XCTS_*` env vars). Pass `-t N`: the matrix-free
   JVP/VJP and precompute are threaded.
 - Format with JuliaFormatter (`.JuliaFormatter.toml`: blue style, margin 132).
-- Symmetry (one 64-core node; see the `symmetry-hpc` skill): `copy-to-symmetry.sh`
-  rsyncs `~/src/jl/XCTS` (the main checkout, not a worktree), `launch.sh` submits via
-  `srun`, `run.sh <test|single|binary|cont|adaptive>` drives the compute node. Syncing
-  leaves this machine: ask first.
+- Cluster jobs are [SimLaunch](https://github.com/eschnett/SimLaunch.jl) specs in `jobs/`
+  (`test`, `single`, `binary`, `continuation`, `adaptive`), committed; see SimLaunch's
+  `CONVERTING.md` and `SPEC.md`. Each names `symmetry` (one 64-core AMD node, see the
+  `symmetry-hpc` skill) and most also `local`:
+
+  ```bash
+  simlaunch snapshot ~/src/jl/XCTS --study <study> --note "<what it is for>"
+  simlaunch prepare <study> --site symmetry --spec jobs/<spec>.toml
+  simlaunch submit <study> jobs/<spec>.toml --site symmetry   # prints the simwatch command
+  ```
+
+  Snapshot the main checkout, never a `.claude/worktrees/*` worktree: from there the
+  `[sources]` paths do not resolve in the snapshot. `--dry-run` on `submit` shows the
+  batch script without a connection. A changed source or spec is a new study or spec
+  `name`. Cancel with `simlaunch cancel`, never `scancel`. `prepare` and `submit` leave
+  this machine: ask first. Each run has a SimWatch file; watch with
+  `simwatch symmetry:/mnt/beegfs/eschnetter/claude/studies`.
+- `run.sh`, `launch.sh` and `copy-to-symmetry.sh` are the old way to the cluster, kept
+  until a SimLaunch job on Symmetry has matched a run of them; then delete them.
 
 ## Conventions and sharp edges
 
@@ -69,7 +84,12 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
 
 ## Repository
 
-- No git remote. Main branch: `main`.
+- Remote: `origin`, https://github.com/eschnett/XCTS.jl (public). Main branch: `main`.
+  Ask before every push.
+- CI (`.github/workflows/CI.yml`): the suite without the binary solve on Linux, Julia 1.11
+  and the latest, for pull requests and pushes to `main`; the siblings are checked out
+  from their GitHub `main`, so a sibling's unpushed commits can make CI fail where the
+  laptop passes. Markdown-only changes run nothing.
 - `[sources]` dependencies are relative paths (`../HexCGSEM`, …). In a
   `.claude/worktrees/*` worktree they resolve through symlinks in `.claude/worktrees/`; a
   new dependency of this kind needs a symlink there too. Running Pkg there rewrites

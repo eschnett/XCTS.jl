@@ -1,0 +1,79 @@
+name: CI
+
+# The test suite on Linux, for a pull request and a push to `main`. XCTS takes six sibling
+# packages by relative path (`[sources]` in `Project.toml`: `../HexCGSEM`, …), so this
+# checks XCTS out into `XCTS/` and each sibling's `main` beside it under the folder name
+# that path uses. A sibling's unpushed local commits are not seen here. The full binary
+# solve (`XCTS_RUN_BINARY`) is too large for a runner; it runs on Symmetry
+# (`jobs/test.toml`). Markdown changes run nothing.
+#
+# Julia 1.11 is the floor (`[sources]` needs it, and so do SpacetimeMetrics,
+# ApparentHorizonFinder and KorzynskiSpin); the latest release is tested beside it.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Julia ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1.11", "1"]
+    # Precompiled code for one fixed CPU: GitHub's runners have different x86 CPUs, and a
+    # cache built for `native` on one is refused by another.
+    env:
+      JULIA_CPU_TARGET: "x86-64-v3"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: XCTS
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/AbstractSphericalHarmonics.jl
+          path: AbstractSphericalHarmonics.jl
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/ApparentHorizonFinder.jl
+          path: ApparentHorizonFinder
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/HexCGSEM.jl
+          path: HexCGSEM
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/HexMeshes.jl
+          path: HexMeshes
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/KorzynskiSpin.jl
+          path: KorzynskiSpin.jl
+      - uses: actions/checkout@v7
+        with:
+          repository: eschnett/SpacetimeMetrics.jl
+          path: SpacetimeMetrics
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-cache;workflow=${{ github.workflow }};job=${{ github.job }};cpu=${{ env.JULIA_CPU_TARGET }}
+      - uses: julia-actions/julia-buildpkg@v1
+        with:
+          project: XCTS
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          project: XCTS
+          coverage: false
+        env:
+          JULIA_NUM_THREADS: 4

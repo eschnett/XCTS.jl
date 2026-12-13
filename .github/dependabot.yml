@@ -1,0 +1,14 @@
+# Only the actions are watched: a pinned major keeps running long after a new one ships.
+# Julia packages are not covered (Dependabot has no Pkg ecosystem, and the siblings are
+# taken from `main` by path).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: CI
