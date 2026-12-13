@@ -14,7 +14,7 @@
 # with the conformal longitudinal operator and traceless extrinsic curvature
 #   M[i,j] = ∇̃_j β^i = ∂_j β^i + Σ_l Γ̃^i_{jl} β^l ,
 #   (L̃β)^{ij} = (Mγ̃ᵘ)^{ij} + (Mγ̃ᵘ)^{ji} − ⅔ tr(M) γ̃^{ij} ,
-#   Ã^{ij} = (ψ⁷/2Q)(L̃β)^{ij} ,   lower(A)_{ij} = γ̃_{ik}A^{kl}γ̃_{lj} ,   W̃ = Ã^{ij} lower(Ã)_{ij} .
+#   Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}] ,   lower(A)_{ij} = γ̃_{ik}A^{kl}γ̃_{lj} ,   W̃ = Ã^{ij} lower(Ã)_{ij} .
 #
 # The ψ/β/Q-INDEPENDENT free data (γ̃ᵘ, γ̃ᵈ, Γ̃, R̃, K, ∇K — Γ̃ and R̃ are expensive
 # nested-AD) is precomputed once at every Gauss point. The Jacobian is built by
@@ -54,6 +54,7 @@ struct CoupledFreeData{T}
     R  :: T                               # R̃
     K  :: T                               # mean curvature
     gK :: SVector{3, T}                   # ∇K
+    u  :: SMatrix{3, 3, T, 9}             # ũ^{ij} = γ̃^{ik}γ̃^{jl}∂_tγ̃_{kl} (`conformal_time_derivative`)
 end
 
 # Conformal longitudinal operator (L̃β)^{ij} from M[i,j] = ∇̃_j β^i and γ̃ᵘ.
@@ -134,7 +135,7 @@ const _SVALCOL = (1, 5, 6, 7, 17)              # state index of each field's VAL
 const _SGRADCOL = ((2, 3, 4), (8, 11, 14), (9, 12, 15), (10, 13, 16), (18, 19, 20))  # gradient indices
 
 function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, Γ,
-                     R̃, K, ∇K::SVector{3}) where {T}
+                     R̃, K, ∇K::SVector{3}, ũ::SMatrix{3, 3}) where {T}
     ψ = s[1]
     ∇ψ = SVector(s[2], s[3], s[4])
     b1 = s[5]; b2 = s[6]; b3 = s[7]
@@ -142,7 +143,7 @@ function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, 
     Q = s[17]
     ∇Q = SVector(s[18], s[19], s[20])
     M = _Mcov(dβ, Γ, b1, b2, b3)
-    Ãup = (ψ^7 / (2 * Q)) * _Lf(M, γu)
+    Ãup = (ψ^7 / (2 * Q)) * (_Lf(M, γu) - ũ)
     lowÃ = _lower(Ãup, γd)
     W̃ = Ãup[1, 1] * lowÃ[1, 1] + Ãup[2, 2] * lowÃ[2, 2] + Ãup[3, 3] * lowÃ[3, 3] +
          2 * (Ãup[1, 2] * lowÃ[1, 2] + Ãup[1, 3] * lowÃ[1, 3] + Ãup[2, 3] * lowÃ[2, 3])
@@ -194,7 +195,7 @@ function _coupled_element_residual!(Re, uloc, tq::TensorQuadrature{3}, wcol, Jic
         γu = fd.γu; γd = fd.γd; Γ = fd.Γ; R̃ = fd.R; K = fd.K; ∇K = fd.gK
         # Operators at the iterate.
         M = _Mcov(dβ, Γ, b1, b2, b3)
-        Ãup = (ψ^7 / (2 * Q)) * _Lf(M, γu)
+        Ãup = (ψ^7 / (2 * Q)) * (_Lf(M, γu) - fd.u)
         lowÃ = _lower(Ãup, γd)
         W̃ = Ãup[1, 1] * lowÃ[1, 1] + Ãup[2, 2] * lowÃ[2, 2] + Ãup[3, 3] * lowÃ[3, 3] +
              2 * (Ãup[1, 2] * lowÃ[1, 2] + Ãup[1, 3] * lowÃ[1, 3] + Ãup[2, 3] * lowÃ[2, 3])
@@ -361,7 +362,7 @@ function assemble_coupled_jacobian_tangent(U::AbstractVector{Float64}, dof::DofH
                     end
                     s = _state_at(uloc, qf, nl, V, B, Jiq)
                     fd = fdcol[qf]
-                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK), s)
+                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u), s)
                     wq = wcol[qf]
                     for b in 1:nl
                         vb = V[qf, b]; gb = ga[b]
@@ -686,7 +687,8 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         return CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(m, x),
                                conformal_christoffel(m, x), conformal_ricci_scalar(m, x),
                                mean_curvature(m, x),
-                               ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)))
+                               ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)),
+                               conformal_time_derivative(m, x))
     end
     P = precompute_gauss(mesh, tq, freedata)
 

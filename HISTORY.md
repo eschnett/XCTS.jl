@@ -9,6 +9,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Documentation](#documentation)
 - [Cluster runs](#cluster-runs)
 - [Repository](#repository)
+- [Momenta](#momenta)
 
 ## Origin
 
@@ -46,3 +47,15 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
 - 2026-12-13: the repository was published as https://github.com/eschnett/XCTS.jl
   (public; `main` pushed), with GitHub CI for the test suite. The Julia floor was
   raised from 1.10 to 1.11, which `[sources]` and three of the siblings need.
+
+## Momenta
+
+- Until 2026-12-13 the solver took `ũ_ij = 0` (`Ã = (ψ⁷/2Q)L̃β`), which holds for holes at
+  rest but not for holes that move in the inertial frame. Measured on one harmonic hole at
+  `v = 0.2` (fixed lapse, `R1 = 1/8`): `P_ADM = 0.1077` at `p = 2` and `0.1095` at `p = 4`
+  against `γMv = 0.1021`, `M_ADM = 0.5171` and `0.5172` against `γM = 0.5103`, and β
+  changed by 6 % from the free data. Boosted Kerr-Schild binaries solved before then
+  (`velocity` in `SuperposedKerrSchild`) carry this error; data at rest do not.
+- 2026-12-13: `ũ` from the free data (`conformal_time_derivative`) entered every `Ã`, for
+  TreeGeneralizedHarmonic's step H5 (the orbit, from data with momenta); `harmonic_holes.jl`
+  took per-hole velocities (`v=`, `vr=`) and reports P_ADM, J_ADM and the horizons' spins.

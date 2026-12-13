@@ -100,6 +100,15 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
   K = Σₐ wₐ Kₐ, with a Gaussian attenuation wₐ = exp(−|x − cₐ|² / ℓ²),
   attenuation width ℓ ≈ the separation d.
 - Arbitrary per-hole masses and spins; positions are free parameters.
+- **Momenta:** each hole may move (`velocity` in `SuperposedKerrSchild`; `v=`/`vr=` in
+  `examples/harmonic_holes.jl`), boosted before it is placed. A moving hole's conformal
+  metric changes in time, so the free data include `ũ_ij = ∂_t γ̃_ij` at `t = 0`
+  (`conformal_time_derivative`), and every use of the conformal traceless extrinsic
+  curvature takes `Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}]`: the solver's kernels, the
+  independent constraints, `solved_spacetime` and the horizon BC. With it a single
+  boosted hole is an exact solution, and the solve returns it
+  ([Measurements](#measurements)); with `ũ = 0` it does not, and P_ADM is wrong. `ũ = 0`
+  for holes at rest.
 - A single hole reduces to bare Kerr-Schild (width = Inf; SpEC ≡ 3+1 for one hole).
 - **Mass convention:** the individual (bare) masses sum to 1 — e.g. M₁ = M₂ = ½
   for the equal-mass binary, M = 1 for the single hole.
@@ -164,6 +173,15 @@ setup smoke test (the full binary solve is gated behind the `XCTS_RUN_BINARY` en
 
 Convergence, the comparison to SpEC, the independent constraint evaluation and the
 mass/spin diagnostics are in [analysis/REPORT.md](analysis/REPORT.md).
+
+**A boosted hole.** One harmonic hole, `M = 1/2`, moving at `v = 0.2`
+(`examples/harmonic_holes.jl d=0 v=0.2 pseq=2,4 lapse=fixed`, default mesh, `R1 = 1/8`):
+at `p = 4` the solve changes the free data by `3.7·10⁻⁹` in ψ, `1.3·10⁻⁴` in β and
+`2.5·10⁻⁸` in Q (relative `L²`), and reads `M_ADM = 0.510292` (exact `γM = 0.510310`),
+`P_ADM = 0.102043` (exact `γMv = 0.102062`), `M_irr = 0.499903`. Newton takes three steps
+to the residual floor of `1.5·10⁻⁸` at each degree. Without `ũ` the same run gave
+`P_ADM = 0.1095` and `M_ADM = 0.5172`, moving away from the exact values with p
+([HISTORY.md](HISTORY.md#momenta)).
 
 **Inconsistent:** `analysis/REPORT.md` describes the supported path as using ILU-GMRES,
 while [Discretization](#discretization) gives `linear = :matrix_free` as the default.

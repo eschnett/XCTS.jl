@@ -24,7 +24,8 @@ using ForwardDiff, LinearAlgebra, SparseArrays, Random
 
 _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(m, x),
                 conformal_christoffel(m, x), conformal_ricci_scalar(m, x), mean_curvature(m, x),
-                ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)))
+                ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)),
+                conformal_time_derivative(m, x))
 
 @testset "matrix-free JVP/VJP + LOR + solve" begin
     m = SuperposedKerrSchild([(mass = 1.0,)]); NF = 5

@@ -20,7 +20,7 @@ using Krylov: gmres
 # Pointwise tangent dG (20×20) at Gauss point qf of an element, from its local state `uloc`.
 @inline function _dg_at(uloc, qf, tq, Ji_qf, fd)
     s = _state_at(uloc, qf, tq.nl, tq.V, tq.B, Ji_qf)
-    return ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK), s)
+    return ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u), s)
 end
 
 """
