@@ -18,6 +18,9 @@
 #   diagonal before the ILU; rebuilt every that many Newton solves, or when GMRES fails)
 #   lor_full=0 (1: the preconditioner keeps the reaction terms and the field couplings)
 #   gmres_eta=0 (>0: inexact Newton, GMRES to the relative tolerance min(gmres_eta, ‖r‖))
+#   precond=ilu | amg (algebraic multigrid on the same LOR operator, memory of order the
+#   operator's rather than the ILU's fill; ilu_tau and ilu_scale then do not apply)
+#   amg_theta=0 (its strength threshold) amg_cycles=3 (V-cycles per application)
 #   pseq= (e.g. 2,4,6: solve at each degree in turn, each from the last one's solution;
 #   the last is the run's p)  u0file= (start the sequence from a saved solution)
 #   v=0 (each hole's physical speed along the orbit: the hole at +x moves along +y, the one
@@ -54,6 +57,8 @@ lapsemode = Symbol(opt("lapse", "solved"))
 ilu_scale = opt("ilu_scale", "1") == "1"; precond_every = parse(Int, opt("precond_every", "1"))
 ilu_tau = parse(Float64, opt("ilu_tau", "0.01")); lor_full = opt("lor_full", "0") == "1"
 gmres_eta = parse(Float64, opt("gmres_eta", "0"))
+precond = Symbol(opt("precond", "ilu")); amg_theta = parse(Float64, opt("amg_theta", "0"))
+amg_cycles = parse(Int, opt("amg_cycles", "3"))
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
 d == 0 && vr != 0 && error("vr: a radial velocity needs a pair (d > 0)")
@@ -74,8 +79,8 @@ mesh = d == 0 ?
     make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, Mt; M_f, M_h, M_i, M_s,
                                    inner_bc = :dirichlet, outer_bc = :dirichlet)
 refel = ReferenceElement(Float64, p)
-@printf("harmonic holes: %d at d=%g, mass %.3f each, v=%g vr=%g, ℓ=%g, R1=%.4f, lapse %s | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
-        length(centers), d, Mass, vt, vr, ell, R1, lapsemode, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
+@printf("harmonic holes: %d at d=%g, mass %.3f each, v=%g vr=%g, ℓ=%g, R1=%.4f, lapse %s, precond %s | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
+        length(centers), d, Mass, vt, vr, ell, R1, lapsemode, precond, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
         Threads.nthreads())
 flush(stdout)
 sizeonly && exit(0)
@@ -102,7 +107,8 @@ for pk in pseq
     global t = @elapsed global s = solve_xcts(m, mesh, pk; mortar = true, horizon_bc = false, shift_bc = false,
                                 init = :seed, u0, linear = :matrix_free, globalization = :dogleg,
                                 tol, maxit, gmres_rtol = grtol, verbose, lapse = lapsemode,
-                                ilu_scale, precond_every, ilu_tau, lor_full, gmres_eta)
+                                ilu_scale, precond_every, ilu_tau, lor_full, gmres_eta,
+                                precond, amg_theta, amg_cycles)
     h = s.result.history
     @printf("solve: p=%d converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
             pk, s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),

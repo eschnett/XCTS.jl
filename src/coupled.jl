@@ -492,8 +492,10 @@ _LaggedPrec() = _LaggedPrec(nothing, 0)
 function _lagged_solve(lag::_LaggedPrec, every::Integer, mkprec, U, apply!, rhs, n::Int;
                        rtol::Real, verbose::Bool, eta::Real = 0)
     fresh = false
+    # The old preconditioner is dropped before the new one is built, so that the two are
+    # never held at once (an ILU factor of the p = 10 pair is 74 GB).
     if lag.op === nothing || lag.uses >= every
-        lag.op = mkprec(U); lag.uses = 0; fresh = true
+        lag.op = nothing; lag.op = mkprec(U); lag.uses = 0; fresh = true
     end
     lag.uses += 1
     rtol = eta > 0 ? max(rtol, min(eta, norm(rhs))) : rtol
@@ -503,7 +505,7 @@ function _lagged_solve(lag::_LaggedPrec, every::Integer, mkprec, U, apply!, rhs,
     verbose && (@info "matfree-gmres" niter = st.niter solved = st.solved fresh rtol reached = _rel(x) seconds = t;
                 flush(stderr))
     if !st.solved && !fresh
-        lag.op = mkprec(U); lag.uses = 1
+        lag.op = nothing; lag.op = mkprec(U); lag.uses = 1
         t = @elapsed x, st = matfree_gmres(apply!, rhs, n; N = lag.op, rtol = rtol, memory = 200)
         verbose && (@info "matfree-gmres (rebuilt)" niter = st.niter solved = st.solved reached = _rel(x) seconds = t;
                     flush(stderr))
@@ -645,6 +647,12 @@ The matrix-free path's preconditioner (`loworder.jl`) and its Newton steps:
   once when GMRES does not converge with an older one (`_lagged_solve`).
 * `lor_full = true` keeps the reaction terms and the couplings between fields, not only the
   principal part.
+* `precond = :amg` replaces the incomplete LU by algebraic multigrid on the same LOR
+  operator, with memory of order the operator's instead of the factor's fill: one
+  smoothed-aggregation hierarchy per field, swept in block Gauss–Seidel order,
+  `amg_cycles` V-cycles per application (3: on the pair at `p = 6` one cycle costs two more
+  Newton steps), with the strength threshold `amg_theta` (0; `0.08` was worse).
+  `ilu_tau` and `ilu_scale` then do not apply. See `build_loworder_preconditioner`.
 * `gmres_eta > 0` makes the Newton steps inexact: GMRES stops at the relative tolerance ‖r‖,
   capped at `gmres_eta` and never below `gmres_rtol`.
 """
@@ -661,6 +669,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     globalization::Symbol = :linesearch,
                     gmres_rtol::Real = 1.0e-8, linear::Symbol = :matrix_free, ilu_tau::Real = 0.01,
                     ilu_scale::Bool = false, precond_every::Integer = 1, lor_full::Bool = false, gmres_eta::Real = 0,
+                    precond::Symbol = :ilu, amg_theta::Real = 0.0, amg_cycles::Integer = 3,
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
@@ -837,6 +846,11 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     # or direct UMFPACK) and are kept for small single-BH validation (`:lu` → machine precision).
     linear in (:lu, :ilu_gmres, :matrix_free) ||
         throw(ArgumentError("linear must be :lu, :ilu_gmres, or :matrix_free, got :$linear"))
+    precond in (:ilu, :amg) || throw(ArgumentError("precond must be :ilu or :amg, got :$precond"))
+    (precond === :amg && linear !== :matrix_free) &&
+        throw(ArgumentError("precond = :amg preconditions the matrix-free path (`linear = :matrix_free`) only; " *
+                            "the assembled paths factor the Jacobian itself"))
+    amg_opts = (; precond, amg_theta, amg_cycles)
     precond_solve = (linear === :ilu_gmres) ?
         ((Aff, rhs) -> _ilu_gmres_free(Aff, rhs; rtol = gmres_rtol, τ = ilu_tau, verbose = verbose)) : nothing
     _full_lin(KJ, b, zd, nn) = linear === :ilu_gmres ?
@@ -949,7 +963,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             _Jtf(KJ, x) = KJ.adj(_emb(x))[freeidx]
             _mkprec(U) = build_loworder_preconditioner(U, dof, mesh, refel, freedata;
                              bc_modify = M -> _bc_modify(M, U), free = freeidx, τ = ilu_tau,
-                             scale = ilu_scale, full = lor_full, verbose = verbose)
+                             scale = ilu_scale, full = lor_full, verbose = verbose, amg_opts...)
             lag = _LaggedPrec()
             _solvef(KJ, rhs) = _lagged_solve(lag, precond_every, _mkprec, KJ.U, (y, x) -> (y .= _Jf(KJ, x)),
                                              rhs, length(freeidx); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)
@@ -1037,7 +1051,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             end
             _mkprecw(Uf) = build_loworder_preconditioner(Uf, dof, mesh, refel, freedata;
                                bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau,
-                               scale = ilu_scale, full = lor_full, verbose = verbose)
+                               scale = ilu_scale, full = lor_full, verbose = verbose, amg_opts...)
             lagw = _LaggedPrec()
             _solvefw(KJ, rhs) = _lagged_solve(lagw, precond_every, _mkprecw, KJ.U, (y, x) -> (y .= _Jfw(KJ, x)),
                                               rhs, length(free_w); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)

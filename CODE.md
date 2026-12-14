@@ -10,6 +10,7 @@ The current design of the package and the reasons for it. For users, see
   - [Accuracy and diagnostics](#accuracy-and-diagnostics)
 - [Method](#method)
   - [Discretization](#discretization)
+  - [The low-order preconditioner](#the-low-order-preconditioner)
   - [Free data ("background") and ansatz](#free-data-background-and-ansatz)
   - [Initial guess (Newton)](#initial-guess-newton)
   - [Boundary conditions](#boundary-conditions)
@@ -71,8 +72,9 @@ The diagnostic functions:
   Each Newton step applies the coupled Jacobian without assembling it — a forward JVP
   (ForwardDiff of the residual's pointwise tangent) and adjoint VJP (its transpose), driving
   GMRES preconditioned by a **sparse low-order-refined (LOR) operator**: a trilinear-`Q1`
-  discretization of the operator's principal part on the GLL collocation nodes (O(DOFs) memory,
-  ILU-factored). This avoids the O((p+1)⁶) assembled-Jacobian memory wall — e.g. p=6 single-BH
+  discretization of the operator's principal part on the GLL collocation nodes (O(DOFs) memory),
+  inverted approximately by an incomplete LU or by algebraic multigrid
+  ([below](#the-low-order-preconditioner)). This avoids the O((p+1)⁶) assembled-Jacobian memory wall — e.g. p=6 single-BH
   (~3×10⁵ coupled DOFs) runs in ≈9 GB, on a laptop, where the assembled path needs tens of GB.
   Both `globalization = :linesearch` and `:dogleg` (adjoint-based Cauchy step) work matrix-free.
   The assembled paths — `linear = :ilu_gmres` (ILU-GMRES) and `:lu` (direct UMFPACK) — are kept
@@ -91,6 +93,72 @@ provide), and preconditioned Newton–Krylov is the resolution-scalable solver t
 production XCTS codes use in place of a global direct factorization; doing it matrix-free
 keeps memory O(DOFs) at high p. The structured, exact-geometry discretization replaces an
 earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
+
+### The low-order preconditioner
+
+`build_loworder_preconditioner` (`src/loworder.jl`) assembles the LOR operator at the
+iterate, adds the BC rows (`bc_modify`: the horizon Robin rows, the shift constraint, the
+fixed lapse's nodal rows), reduces it to the mortar-independent space and restricts it to
+the free DOFs. `precond` chooses its approximate inverse:
+
+- **`:ilu`** (the default): `IncompleteLU.ilu` with the drop threshold `ilu_tau`, after
+  scaling to unit diagonal with `ilu_scale` (the drop rule is absolute). Its fill is what
+  bounds the solve's memory at high p: at `ilu_tau = 1e-3`, which the harmonic pair needs,
+  the factor has `4.0` times the operator's nonzeros at `p = 4` and `4.65` times at `p = 10`
+  ([Measurements](#measurements)).
+- **`:amg`**: smoothed-aggregation algebraic multigrid (AlgebraicMultigrid.jl), with memory
+  below the operator's own (`0.77` of its nonzeros). Each field's diagonal block (ψ, β¹, β²,
+  β³, Q) gets its own hierarchy, built side by side on the threads, and an application is
+  one forward block Gauss–Seidel sweep over the fields in that order, each field `amg_cycles`
+  V-cycles (three) against its right-hand side minus its couplings to the fields before it. The
+  sweep is exact for the block-lower-triangular part, the fixed lapse's `Q = α̃ψ⁷` rows
+  among it, and drops the couplings to later fields (the horizon Robin rows' β and Q
+  columns, `lor_full`'s reaction terms). Rows with no off-diagonal entry in their block (the
+  fixed lapse's nodal Q rows, a row a BC replaced by a nodal constraint) are solved exactly and
+  eliminated before the hierarchy is built. Smoothing is symmetric Gauss–Seidel; the coarsest
+  level is a sparse LU of the coarsest operator shifted by `10⁻⁶` of its mean diagonal (below).
+  `ilu_tau` and `ilu_scale` do not apply: aggregation and Gauss–Seidel are invariant under a
+  symmetric diagonal scaling.
+
+Why per field: the LOR operator's diagonal field blocks are symmetric to roundoff (the
+principal part's γ̃-Laplacians and the conformal vector Laplacian's components), which is
+what smoothed aggregation and the library's Gauss–Seidel assume (it sweeps a CSC matrix's
+columns, i.e. smooths with `Aᵀ`); the couplings between fields are not symmetric, and the
+system's near-null space is one constant per field. One hierarchy on the whole system did
+not precondition at all on the fixed-lapse hole, and Ruge–Stüben took 40 % more iterations
+than smoothed aggregation ([HISTORY.md](HISTORY.md#amg-preconditioner)). A second V-cycle
+cuts the GMRES count by 4 % at `p = 2` and by a quarter at `p = 4`, at about the same time per
+solve, and three match ILU's count in the pair's hard Newton steps at `p = 6`, where one
+cycle's GMRES reaches its 400 twice and Newton needs two more steps; three
+(`amg_cycles = 3`) are the default, since the count is what grows with p.
+
+**The shifted coarse solve.** The LOR operator skips the sub-cells at i⁰, so nothing ties a
+field to the i⁰ Dirichlet values there. With a Dirichlet excision (the harmonic pair) every
+block is anchored there; with the horizon BCs the excision is not Dirichlet either, and a
+field block is a pure Neumann problem whose constants are its null space (condition number
+`4·10¹⁶` on the shell of the gate tier's test). ILU factors it regardless. An exact coarse
+solve does not: the unshifted LU returns garbage, and a rank-revealing QR's least-squares
+solution has no constant part, so GMRES cannot build the solution's (Newton stalled at
+`‖R‖ = 0.58` with either). Shifted by `10⁻⁶`, the constants are amplified by `10⁶`, an outlier
+GMRES removes in a step, and the shell solve takes ILU's 6 Newton steps. Anchoring the LOR
+operator at i⁰ (an infinite-element term on the skipped sub-cells' finite faces) would remove
+the singularity itself **(open)**.
+
+**The LOR operator is assembled in place**, never from triplets: its pattern first
+(`_lor_pattern`, the sub-cells' node adjacency once per field pair the operator couples),
+then the values, element batch by element batch, the sub-cells' matrices computed side by
+side on the threads and added into the columns each thread owns. Each entry takes its
+contributions in the sub-cells' order whatever the thread count, so the operator is the one
+the triplets gave, bit for bit. The triplets of the whole mesh (about 2.4 per nonzero, 24
+bytes each) and `sparse`'s copy of them were several times the operator; the in-place
+assembly holds the operator and a batch buffer of 420 MB.
+
+**(open)** The GMRES count grows with p with either preconditioner (the pair's largest: 109,
+189, 347 with ILU and 212, 324, 400 with one-cycle AMG at `p = 2, 4, 6`). Lowering it for good
+needs a better low-order operator or a p-multigrid with Chebyshev–Jacobi smoothing on the
+spectral operator itself, which would also remove the LOR operator's memory. The V-cycles are
+serial, as the ILU's triangular solves are: an iteration at `p = 6` takes 2.5 s with one cycle,
+3.7 s with three.
 
 ### Free data ("background") and ansatz
 
@@ -158,7 +226,7 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
 - `src/newton.jl` — `_newton_core`, line-search / dogleg Newton engine.
 - `src/coupled.jl` — `solve_xcts`, the 5-field coupled solve (main entry point).
 - `src/matfree.jl`, `src/loworder.jl` — matrix-free JVP/VJP and the sparse low-order
-  (Q1-on-GLL) ILU preconditioner.
+  (Q1-on-GLL) preconditioner, ILU or AMG.
 - `src/constraints.jl` — Hamiltonian/momentum constraints via an **independent** code
   path; never reuse the XCTS operator here, or the check is no longer independent.
 - `src/adm.jl` — ADM mass, linear and angular momentum at i⁰.
@@ -188,15 +256,16 @@ weights are in `test/test_groups.jl`; every file runs on its own.
 
 - **quick** keeps every claim at its cheapest instantiation: the conforming-shell solves
   and BCs, Kerr's horizon angular velocity and the per-hole shift-BC data (no solve), one
-  mortar solve (matrix-free, fixed lapse), the h-refinement path of the
+  mortar solve (matrix-free, fixed lapse, with ILU and with AMG), the LOR operator's in-place
+  assembly against its triplets and both preconditioners on it, the h-refinement path of the
   adaptive driver, the solved-data diagnostics, the constraints on the conforming single
   hole, and the binary setup.
 - **gate** adds the instantiations that cost most: the Neumann-lapse solve, the
   isolated-horizon BCs on a mortar mesh and a spinning hole with Kerr's Ω⃗_H
   (`horizon_bc_tests`), the adaptive p-refinement to
   `p = 5` (`adaptive_tests`), the mortar domain norms (`constraints_tests`), and the
-  matrix-free solves on a mortar mesh without BCs and with the Robin and shift BCs
-  (`matfree_tests`).
+  matrix-free solves on a mortar mesh without BCs and with the Robin and shift BCs, the
+  latter with AMG too (`matfree_tests`).
 - **full** adds the binary solve (`binary_tests`), which is cluster-sized.
 
 Measured times (2026-12-13):
@@ -224,6 +293,47 @@ at `p = 4` the solve changes the free data by `3.7·10⁻⁹` in ψ, `1.3·10⁻
 to the residual floor of `1.5·10⁻⁸` at each degree. Without `ũ` the same run gave
 `P_ADM = 0.1095` and `M_ADM = 0.5172`, moving away from the exact values with p
 ([HISTORY.md](HISTORY.md#momenta)).
+
+**The preconditioners on the pair.** Step S1's pair of TreeGeneralizedHarmonic
+(`examples/harmonic_holes.jl d=10 M_h=20 M_f=2 lapse=fixed ilu_tau=1e-3 gmres_eta=0.1`, the
+settings its production solve needs), one 64-core Symmetry AMD node, December 2026. `p = 4`
+continues from `p = 2` (`pseq=2,4`), `p = 6` from that `p = 4` solution (`u0file`). The
+preconditioner's nonzeros are given against the LOR operator's; the peak is the process's
+`maxrss`.
+
+| p | DOFs | precond | nonzeros | build | Newton | GMRES iterations | solve | peak |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 1.19 M | ILU | 4.04× | 42 s | 7 | 3, 11, 43, 189, 168, 164, 64 | 759 s | 30.4 GB |
+| 4 | 1.19 M | AMG | 0.77× | 1.4 s | 5 | 8, 27, 106, 319, 324 | 523 s | 18.6 GB |
+| 6 | 4.03 M | ILU | 4.30× | 150 s | 5 | 2, 17, 347, 224, 1 | 2691 s | 73.0 GB |
+| 6 | 4.03 M | AMG | 0.79× | 4.8 s | 6 | 4, 66, 400, 400, 37, 2 | 2712 s | 51.1 GB |
+
+The LOR operator itself is `2.17·10⁸` nonzeros at `p = 6` (`54` a row, as at `p = 10`), its
+assembly `26–37 s` (`310 s` from triplets, serially, which also added `11 GB` to the peak). AMG
+takes as many or somewhat more GMRES iterations than ILU at `ilu_tau = 1e-3`, both reaching
+GMRES's 400 in the hard Newton steps at `p = 6`, at the same `2.5 s` an iteration; each solution
+is the other's to the residual floor (ψ `10⁻⁹`, β and Q `10⁻⁸` relative at `p = 4`). On the
+boosted hole with the example's defaults (`ilu_tau = 0.01`, whose ILU has no more fill than the
+operator, and `gmres_eta = 0`), AMG took fewer iterations than ILU at every degree (`p = 4`:
+217, 167, 82 against 367, 329, 146) at the same peak.
+
+The table's AMG rows are one V-cycle. At `p = 6` two take 4, 52, 400, 271, 2 iterations in 5
+Newton steps (2457 s, 52.8 GB) and three, the default, 4, 45, 345, 206 in 4 (2442 s,
+51.6 GB): ILU's count, at a fifth of its preconditioner's memory. With `--heap-size-hint=24G`
+the `p = 6` peaks were 48.5 GB with one-cycle AMG and 55.6 GB with ILU (3052 s): ILU's peak
+held a quarter of garbage, its earlier factors, AMG's a twentieth.
+
+**The pair at `p = 10`** (18.9 M DOFs, 4.7 times `p = 6`'s, 3.0 times its Gauss points). Step
+S1's production solve with ILU peaked at 451 GB on a Trillium node; the `p = 6` ILU peak scaled
+by the DOFs and the fill's growth (4.30 → 4.65) gives 420 GB with the old assembly, so the
+scaling by DOFs is the one that matches. AMG's `p = 6` peak scales the same way to about
+240 GB of `maxrss` (155 GB if it scaled with the Gauss points instead), about 230 GB of it
+live (the hinted peak): within the 384 GB node with room, and at the 256 GB nodes' limit.
+Below it needs the next cuts: the cached pointwise Jacobian
+(`precompute_dg`, 26 GB a Newton iterate at `p = 10`), GMRES's 200-vector basis (30 GB) and the
+copies `bc_modify`, the mortar reduction and the restriction to the free DOFs make of the LOR
+operator (16 GB each). The ILU build, about 400 s a Newton step at `p = 10`, becomes about
+25 s with AMG; the iterations do not fall, so the solve time stays about ILU's.
 
 **Inconsistent:** `analysis/REPORT.md` describes the supported path as using ILU-GMRES,
 while [Discretization](#discretization) gives `linear = :matrix_free` as the default.
