@@ -78,10 +78,9 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         for full in (false, true)
             Xn = XCTS.node_coords(mesh, refel); nsub = p^3
             Kb = Array{Float64, 3}(undef, 8NF, 8NF, nsub); Gb = Vector{NTuple{8, Int}}(undef, nsub)
-            Ke = XCTS.MMatrix{8NF, 8NF, Float64}(undef)
             Ii = Int[]; Jj = Int[]; Vv = Float64[]
             for e in 1:mesh.Ne
-                XCTS._lor_element!(Kb, Gb, 0, Ke, e, U, dof, Xn, _fdc(m), full)
+                XCTS._lor_element!(Kb, Gb, 0, e, U, dof, Xn, _fdc(m), full)
                 for sc in 1:nsub, ft in 1:NF, a in 1:8, fs in 1:NF, b in 1:8
                     Gb[sc][1] == 0 && continue
                     val = Kb[(ft - 1) * 8 + a, (fs - 1) * 8 + b, sc]

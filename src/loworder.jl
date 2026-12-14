@@ -70,9 +70,8 @@ function assemble_loworder_jacobian(U::AbstractVector{Float64}, dof::DofHandler{
         eb = round.(Int, range(0, length(es); length = min(ntasks, length(es)) + 1))
         @sync for t in 1:(length(eb) - 1)
             @spawn begin
-                Ke = MMatrix{8 * NF, 8 * NF, Float64}(undef)
                 for k in (eb[t] + 1):eb[t + 1]
-                    _lor_element!(Kb, Gb, (k - 1) * nsub, Ke, es[k], U, dof, Xn, freedata, full)
+                    _lor_element!(Kb, Gb, (k - 1) * nsub, es[k], U, dof, Xn, freedata, full)
                 end
             end
         end
@@ -151,7 +150,7 @@ end
 
 # The 40×40 matrices of element `e`'s sub-cells, into `Kb[:, :, off + s]`, and their corner DOFs
 # into `Gb[off + s]` (`(0, …)` for a sub-cell at i⁰, which has none).
-function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::Int, Ke::MMatrix,
+function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::Int,
                        e::Int, U::AbstractVector{Float64}, dof::DofHandler{3}, Xn, freedata, full::Bool)
     p = dof.p; n = p + 1; ndofs = dof.ndofs; l2g = dof.local2global
     sc = off
@@ -167,6 +166,10 @@ function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::I
             gd = ntuple(c -> l2g[locs[c], e], 8)
             Gb[sc] = gd
             cst = ntuple(c -> ntuple(f -> U[(f - 1) * ndofs + gd[c]], NF), 8)  # corner nodal states
+            # accumulated in place in its batch slot, which only this element writes: a 40×40
+            # static matrix copied in (`copyto!` from an `MMatrix`) took Julia 1.11 a minute
+            # to compile, against 14 s for the whole assembly without it
+            Ke = view(Kb, :, :, sc)
             fill!(Ke, 0.0)
             for gk in 1:2, gj in 1:2, gi in 1:2
                 ξ = _G2N[gi]; η = _G2N[gj]; ζ = _G2N[gk]
@@ -234,7 +237,6 @@ function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::I
                     end
                 end
             end
-            copyto!(view(Kb, :, :, sc), Ke)
         end
     end
     return nothing
