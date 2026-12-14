@@ -10,13 +10,13 @@
 # Residual weak forms (test functions v scalar, w vector, r scalar):
 #   rH = ∫ ∇v·(γ̃ᵘ∇ψ) + (⅛R̃ψ + 1/12 K²ψ⁵ − ⅛W̃ψ⁻⁷) v
 #   rM = ∫ ½ Ã^{ij} lower(L̃w)_{ij} + ⅔ ψ⁶ (w·∇K)
-#   rL = ∫ ∇r·(γ̃ᵘ∇Q) + (Q[⅞ψ⁻⁸W̃ + 5/12 ψ⁴K² + ⅛R̃] + ψ⁵(β·∇K)) r
+#   rL = ∫ ∇r·(γ̃ᵘ∇Q) + (Q[⅞ψ⁻⁸W̃ + 5/12 ψ⁴K² + ⅛R̃] + ψ⁵(β·∇K − ∂_tK)) r
 # with the conformal longitudinal operator and traceless extrinsic curvature
 #   M[i,j] = ∇̃_j β^i = ∂_j β^i + Σ_l Γ̃^i_{jl} β^l ,
 #   (L̃β)^{ij} = (Mγ̃ᵘ)^{ij} + (Mγ̃ᵘ)^{ji} − ⅔ tr(M) γ̃^{ij} ,
 #   Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}] ,   lower(A)_{ij} = γ̃_{ik}A^{kl}γ̃_{lj} ,   W̃ = Ã^{ij} lower(Ã)_{ij} .
 #
-# The ψ/β/Q-INDEPENDENT free data (γ̃ᵘ, γ̃ᵈ, Γ̃, R̃, K, ∇K — Γ̃ and R̃ are expensive
+# The ψ/β/Q-INDEPENDENT free data (γ̃ᵘ, γ̃ᵈ, Γ̃, R̃, K, ∇K, ũ, ∂_tK — Γ̃ and R̃ are expensive
 # nested-AD) is precomputed once at every Gauss point. The Jacobian is built by
 # element-level ForwardDiff of the element residual (the coupled Jacobian is
 # NON-symmetric ⇒ solved with `solve_dirichlet_lu`, not Cholesky). The line search
@@ -55,7 +55,10 @@ struct CoupledFreeData{T}
     K  :: T                               # mean curvature
     gK :: SVector{3, T}                   # ∇K
     u  :: SMatrix{3, 3, T, 9}             # ũ^{ij} = γ̃^{ik}γ̃^{jl}∂_tγ̃_{kl} (`conformal_time_derivative`)
+    dtK :: T                              # ∂_t K (`mean_curvature_time_derivative`)
 end
+# Without ∂_t K: the extended system's ∂_t K = 0 (holes at rest).
+CoupledFreeData(γu, γd, Γ, R, K, gK, u) = CoupledFreeData(γu, γd, Γ, R, K, gK, u, zero(K))
 
 # Conformal longitudinal operator (L̃β)^{ij} from M[i,j] = ∇̃_j β^i and γ̃ᵘ.
 @inline function _Lf(M::SMatrix{3, 3}, γu::SMatrix{3, 3})
@@ -135,7 +138,7 @@ const _SVALCOL = (1, 5, 6, 7, 17)              # state index of each field's VAL
 const _SGRADCOL = ((2, 3, 4), (8, 11, 14), (9, 12, 15), (10, 13, 16), (18, 19, 20))  # gradient indices
 
 function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, Γ,
-                     R̃, K, ∇K::SVector{3}, ũ::SMatrix{3, 3}) where {T}
+                     R̃, K, ∇K::SVector{3}, ũ::SMatrix{3, 3}, dtK) where {T}
     ψ = s[1]
     ∇ψ = SVector(s[2], s[3], s[4])
     b1 = s[5]; b2 = s[6]; b3 = s[7]
@@ -152,7 +155,7 @@ function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, 
     Sψ = R̃ * ψ / 8 + K^2 * ψ^5 / 12 - W̃ * ψ^(-7) / 8
     FQ = γu * ∇Q
     βgK = b1 * ∇K[1] + b2 * ∇K[2] + b3 * ∇K[3]
-    SQ = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * βgK
+    SQ = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * (βgK - dtK)
     σ1 = _trΓ(Ãmix, Γ, 1) + (2 / 3) * ψ^6 * ∇K[1]
     σ2 = _trΓ(Ãmix, Γ, 2) + (2 / 3) * ψ^6 * ∇K[2]
     σ3 = _trΓ(Ãmix, Γ, 3) + (2 / 3) * ψ^6 * ∇K[3]
@@ -203,7 +206,7 @@ function _coupled_element_residual!(Re, uloc, tq::TensorQuadrature{3}, wcol, Jic
         γu∇ψ = γu * ∇ψ
         γu∇Q = γu * ∇Q
         sH = R̃ * ψ / 8 + K^2 * ψ^5 / 12 - W̃ * ψ^(-7) / 8
-        sL = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * βgK
+        sL = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * (βgK - fd.dtK)
         wq = wcol[qf]
         for a in 1:nl
             va = V[qf, a]
@@ -362,7 +365,7 @@ function assemble_coupled_jacobian_tangent(U::AbstractVector{Float64}, dof::DofH
                     end
                     s = _state_at(uloc, qf, nl, V, B, Jiq)
                     fd = fdcol[qf]
-                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u), s)
+                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u, fd.dtK), s)
                     wq = wcol[qf]
                     for b in 1:nl
                         vb = V[qf, b]; gb = ga[b]
@@ -616,21 +619,30 @@ default) leaves Q free, so that the natural zero-flux condition ∂_s(αψ) = 0 
 is Dirichlet to the background.
 
 With `shift_bc = true` the excision β carries the no-shear (Killing-horizon) condition
-β^i = (Q/ψ³) s̃^i + v∥^i, imposed by replacing the β rows of the residual/Jacobian with
-that (ψ,Q)-coupled constraint. The normal part (β⊥ = α) the Kerr-Schild horizon
-satisfies exactly, so a horizon-fitted non-rotating solve recovers the background. The
-shear-free tangential part is the rigid rotation v∥ = −Ω⃗ₐ × (x − cₐ) of hole a about its
-centre cₐ, field-independent, so it enters only the residual. The horizon angular
-velocities come from `horizon_omega`, one 3-vector per hole in the order of the centres;
-[`kerr_horizon_omega`](@ref)`(M, a⃗)` gives Kerr's, the right value for a spinning hole at
-rest (on a round excision sphere, which a spinning Kerr-Schild horizon is not, the solve
-then comes close to the background, not onto it). The older `spin_omega` about `spin_axis` sets
-Ω⃗ = −Ω_spin â for every hole (note the sign); pass one or the other. `orbital_omega` is
-ignored: the frame is asymptotically inertial (β → 0 at i⁰), and orbital motion goes into
-per-hole velocities of the free data.
+β^i = (Q/ψ³) s̃^i + v^i with v = −Vₐ − Ω⃗ₐ × (x − cₐ) for hole a, imposed by replacing the β
+rows of the residual/Jacobian with that (ψ,Q)-coupled constraint. v is field-independent,
+so it enters only the residual.
+
+* With v = 0 the horizon is at rest: β⊥ = α, which the Kerr-Schild horizon satisfies
+  exactly, so a horizon-fitted non-rotating solve recovers the background.
+* Vₐ is the hole's velocity: `horizon_velocity`, one 3-vector per hole in the order of the
+  centres, by default the free data's own (`velocity` in [`SuperposedKerrSchild`](@ref);
+  zero for free data that record none). It is SpEC's corotating-frame condition seen from
+  the inertial frame, and is needed for every moving hole, also when the centre of mass is
+  at rest.
+* Ω⃗ₐ is the horizon's angular velocity: `horizon_omega`, one 3-vector per hole;
+  [`kerr_horizon_omega`](@ref)`(M, a⃗)` gives Kerr's, the right value for a spinning hole at
+  rest (on a round excision sphere, which a spinning Kerr-Schild horizon is not, the solve
+  then comes close to the background, not onto it). Corotating holes add the orbital
+  angular velocity Ω₀. The older `spin_omega` about `spin_axis` sets Ω⃗ = −Ω_spin â for every
+  hole (note the sign); pass one or the other.
+
+`orbital_omega` is ignored: the frame is asymptotically inertial (β → 0 at i⁰), and orbital
+motion goes into the holes' velocities.
 
 `lapse` chooses the system. `:solved` (the default) is the EXTENDED system: Q is solved
-from the lapse equation with ∂_t K = 0. `:fixed` is STANDARD XCTS: the densitized lapse
+from the lapse equation with ∂_t K of the free data (`mean_curvature_time_derivative`: zero
+for holes at rest, −V·∇K for a moving one). `:fixed` is STANDARD XCTS: the densitized lapse
 α̃ = αψ⁻⁶ is free data, taken from the background (`lapse(m, x) · conformal_factor(m,
 x)⁻⁶`), and only the Hamiltonian and momentum constraints are solved; Q stays a field,
 tied to ψ by the nodal equation Q = α̃ψ⁷ (`_lapse_residual!`), so every consumer of the
@@ -660,7 +672,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
                     horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
                     lapse_bc::Symbol = :neumann, lapse::Symbol = :solved,
-                    horizon_omega = nothing, spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
+                    horizon_omega = nothing, horizon_velocity = nothing, spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
                     orbital_omega::Real = 0.0, orbital_axis = SVector(0.0, 0.0, 1.0),
                     orbital_center = nothing,
                     compactified::Bool = true, tol::Real = 1.0e-10, maxit::Integer = 50,
@@ -706,7 +718,8 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                                conformal_christoffel(m, x), conformal_ricci_scalar(m, x),
                                mean_curvature(m, x),
                                ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)),
-                               conformal_time_derivative(m, x))
+                               conformal_time_derivative(m, x),
+                               fixed_lapse ? 0.0 : mean_curvature_time_derivative(m, x))   # only the lapse equation uses ∂_t K
     end
     P = precompute_gauss(mesh, tq, freedata)
 
@@ -726,25 +739,30 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         nothing
 
     # No-shear (Killing-horizon) shift BC: replace the inner β Dirichlet with the
-    # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + v∥^i — normal part β⊥ = α = Q/ψ
-    # (s̃ = background conformal unit normal); shear-free tangential part
-    #   v∥ = −Ω⃗ₐ × (x−cₐ)   [intrinsic horizon spin of hole a, about its centre cₐ]
-    # a rigid rotation of the round excision sphere (conformal Killing ⇒ no shear), with the
-    # horizon angular velocity Ω⃗ₐ of each hole from `horizon_omega` (or −Ω_spin â for all holes
-    # from the older `spin_omega`/`spin_axis`). The sign is Kerr's: a Kerr-Schild hole with spin
-    # a⃗ has β = αs − Ω⃗_H × (x−c) on its horizon, Ω⃗_H = `kerr_horizon_omega(M, a⃗)`. The
-    # Kerr-Schild horizon satisfies β⊥ = α exactly (at r=2M), so a horizon-fitted non-rotating
-    # (Ω⃗=0) solve recovers the background. v∥ is field-independent, so the constraint enters
-    # only the residual (the Jacobian rows are the (ψ,Q)-coupled ∂/∂β,∂/∂Q,∂/∂ψ of β^i−(Q/ψ³)s̃^i;
-    # v∥ drops out).
+    # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + v^i, in the inertial frame:
+    #   v = −Vₐ − Ω⃗ₐ × (x−cₐ)
+    # for the excision node's hole a (nearest centre cₐ). With v = 0 the normal part is β⊥ = α =
+    # Q/ψ (s̃ = background conformal unit normal): a horizon at rest; the Kerr-Schild horizon
+    # satisfies it exactly (at r=2M), so a horizon-fitted non-rotating solve recovers the
+    # background.
+    #   −Vₐ: the hole moves at Vₐ (`horizon_velocity`, else the free data's velocities). This is
+    #     SpEC's corotating-frame condition (holes at rest, β_corot = αs + spin) seen from the
+    #     inertial frame, β = β_corot − Ω₀ × x, with Ω₀ × cₐ = Vₐ; a horizon moving at Vₐ has
+    #     the null generator ∂_t + Vₐ = αn + β + Vₐ ∝ α(n + s). It has a normal part (β⊥ = α −
+    #     Vₐ·s) and a tangential one, the projection of a constant vector, conformal Killing on
+    #     the round sphere ⇒ no shear.
+    #   −Ω⃗ₐ × (x−cₐ): intrinsic horizon spin of hole a about its centre, from `horizon_omega` (or
+    #     −Ω_spin â for all holes from the older `spin_omega`/`spin_axis`); a rigid rotation, no
+    #     shear. The sign is Kerr's: a Kerr-Schild hole with spin a⃗ has β = αs − Ω⃗_H × (x−c) on
+    #     its horizon, Ω⃗_H = `kerr_horizon_omega(M, a⃗)`. Corotating holes add Ω₀ to Ω⃗ₐ (the rest
+    #     of SpEC's −Ω₀ × x about cₐ); irrotational ones do not.
+    # v is field-independent, so the constraint enters only the residual (the Jacobian rows are
+    # the (ψ,Q)-coupled ∂/∂β,∂/∂Q,∂/∂ψ of β^i−(Q/ψ³)s̃^i; v drops out).
     #
-    # NOTE: there is NO orbital-corotation (Ω₀ × (x−COM)) term. The domain is compactified to i⁰
-    # where the shift must vanish (β→0) — the asymptotically-INERTIAL frame — so a global frame
-    # rotation (SpEC's β→Ω₀×r at a finite outer boundary, Cook–Pfeiffer Eq. 16b) is not
-    # representable. Orbital motion is instead supplied through per-hole boost velocities (the
-    # holes carry physical momentum in the inertial frame). `orbital_omega` is deprecated/ignored
-    # (see the warning in the signature). Horizon spin is kept: intrinsic horizon spin is
-    # consistent in the inertial frame (the horizon generators rotate relative to infinity).
+    # The outer boundary is β→0 at i⁰, the asymptotically-INERTIAL frame: a global frame rotation
+    # (SpEC's β→Ω₀×r at a finite outer boundary, Cook–Pfeiffer Eq. 16b) is not representable.
+    # Orbital motion therefore lives in the holes' velocities (free data and Vₐ above);
+    # `orbital_omega` is deprecated/ignored (see the warning in the signature).
     shift_g = Int[]
     shift_s = SVector{3, Float64}[]
     shift_vtan = SVector{3, Float64}[]
@@ -752,8 +770,9 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         cs = horizon_centers === nothing ? _default_centers(m) :
              [SVector{3, Float64}(c) for c in horizon_centers]
         Ωs = _horizon_omegas(horizon_omega, spin_omega, spin_axis, length(cs))
+        Vs = _horizon_velocities(horizon_velocity, m, length(cs))
         append!(shift_g, boundary_dofs(dof, mesh; tags = inner_tags))
-        ss, vs = _shift_bc_data(m, coords, shift_g, cs, Ωs)
+        ss, vs = _shift_bc_data(m, coords, shift_g, cs, Ωs, Vs)
         append!(shift_s, ss)                    # append, not rebind: closures below capture these
         append!(shift_vtan, vs)
     end

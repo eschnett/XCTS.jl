@@ -12,6 +12,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Momenta](#momenta)
 - [Test tiers](#test-tiers)
 - [Per-hole horizon spins](#per-hole-horizon-spins)
+- [Moving holes](#moving-holes)
 - [AMG preconditioner](#amg-preconditioner)
 
 ## Origin
@@ -95,6 +96,26 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
   centre of both excision spheres: the θ = 0 condition and the no-shear shift took the
   normal radial from the origin, not from the hole. `examples/solve_xcts_adaptive.jl` passes
   `horizon_centers` and was not affected. Results of those runs before this fix are suspect.
+
+## Moving holes
+
+2026-12-14:
+
+- The no-shear shift condition assumed every horizon at rest (β⊥ = α), so with boosted free
+  data the excision pinned a moving hole. Added −Vₐ, the hole's velocity: β = αs − Vₐ −
+  Ω⃗ₐ × (x − cₐ), SpEC's corotating-frame condition seen from the inertial frame. The free data
+  now record the velocities (`SuperposedKerrSchild.velocities`), the default for the new
+  `horizon_velocity`. The centre of mass being at rest does not help: each hole of a
+  quasi-circular binary moves at Ω₀ × cₐ. Checked: β = αs − V holds to round-off on a boosted
+  Kerr-Schild horizon; a boosted hole (v = 0.2, standard XCTS) solves to P_ADM/γMv = 0.996 at
+  p = 4, and without −V Newton stalls at ‖R‖ ≈ 0.1.
+- Found on the way: the extended system (`lapse = :solved`) imposed ∂_t K = 0, which is wrong at
+  first order in v for moving holes. A boosted hole's P_ADM came out 12% low at v = 0.05, 0.1
+  and 0.2 and at p = 3 and 4, and 2% low with `lapse = :fixed`. The lapse equation now takes
+  ∂_t K from the free data (`mean_curvature_time_derivative`, −V·∇K for a moving hole), as ũ is
+  taken: P_ADM/γMv = 0.985 at p = 3 and 1.006 at p = 4. Rejected: imposing helical symmetry,
+  ∂_t K = −(Ω₀ × x)·∇K, which needs Ω₀; near hole a it differs from −Vₐ·∇K only by the
+  rotation about cₐ.
 
 ## AMG preconditioner
 

@@ -187,7 +187,7 @@ function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::I
                                             gb1[3], gb2[3], gb3[3], Q, gQ[1], gQ[2], gQ[3])
                 x = trilinear_map(corners, ξ, η, ζ)
                 fd = freedata(SVector{3, Float64}(x[1], x[2], x[3]))
-                dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u), svec)
+                dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u, fd.dtK), svec)
                 fac = wg * dJ
                 if full
                     # full E·dG·I contraction (all reaction + inter-field coupling), Q1 bases

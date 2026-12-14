@@ -73,6 +73,13 @@ _default_centers(m::SuperposedKerrSchildSpEC) = _default_centers(m.base)
 _default_centers(m::ConformalSlice) = _default_centers(m.inner)
 _default_centers(::SpacetimeMetrics.AbstractMetric) = [SVector(0.0, 0.0, 0.0)]
 
+# The holes' physical velocities, in the order of `_default_centers`, where the free data
+# record them; `nothing` (all at rest) where they do not.
+_default_velocities(m::SuperposedKerrSchild) = m.velocities
+_default_velocities(m::SuperposedKerrSchildSpEC) = _default_velocities(m.base)
+_default_velocities(m::ConformalSlice) = _default_velocities(m.inner)
+_default_velocities(::SpacetimeMetrics.AbstractMetric) = nothing
+
 # Index of the centre nearest to `x` (the hole whose excision sphere `x` lies on).
 @inline function _nearest_index(x, centers)
     best = 1
@@ -123,9 +130,23 @@ function _horizon_omegas(horizon_omega, spin_omega, spin_axis, n::Integer)
     return fill(-Float64(spin_omega) * â, n)
 end
 
+# The holes' velocities for the shift BC: `horizon_velocity` (one 3-vector per hole), or the
+# free data's own when it is `nothing`.
+function _horizon_velocities(horizon_velocity, m::SpacetimeMetrics.AbstractMetric, n::Integer)
+    vs = horizon_velocity === nothing ? _default_velocities(m) : horizon_velocity
+    vs === nothing && return fill(zero(SVector{3, Float64}), n)
+    length(vs) == n ||
+        throw(ArgumentError("solve_xcts: `horizon_velocity` needs one velocity per hole ($n), got " *
+                            "$(length(vs))" * (horizon_velocity === nothing ?
+                                               " from the free data; pass `horizon_velocity`" : "")))
+    return [SVector{3, Float64}(v[1], v[2], v[3]) for v in vs]
+end
+
 # The no-shear shift BC data at the excision nodes `gs`: the conformal unit normal s̃ and the
-# tangential velocity v∥ = −Ω⃗ₐ × (x − cₐ) of the hole a whose centre is nearest.
-function _shift_bc_data(m::SpacetimeMetrics.AbstractMetric, coords, gs, centers, Ωs)
+# field-independent part v = −Vₐ − Ω⃗ₐ × (x − cₐ) of the hole a whose centre is nearest (its
+# translation and its rigid rotation; β = αs + v).
+function _shift_bc_data(m::SpacetimeMetrics.AbstractMetric, coords, gs, centers, Ωs,
+                        Vs = fill(zero(SVector{3, Float64}), length(centers)))
     shift_s = SVector{3, Float64}[]
     shift_vtan = SVector{3, Float64}[]
     for g in gs
@@ -134,7 +155,7 @@ function _shift_bc_data(m::SpacetimeMetrics.AbstractMetric, coords, gs, centers,
         r = SVector{3, Float64}(coords[g][1] - c[1], coords[g][2] - c[2], coords[g][3] - c[3])
         Ω = Ωs[k]
         push!(shift_s, _conformal_unit_normal(m, coords[g], c))
-        push!(shift_vtan, -SVector(Ω[2] * r[3] - Ω[3] * r[2], Ω[3] * r[1] - Ω[1] * r[3], Ω[1] * r[2] - Ω[2] * r[1]))
+        push!(shift_vtan, -Vs[k] - SVector(Ω[2] * r[3] - Ω[3] * r[2], Ω[3] * r[1] - Ω[1] * r[3], Ω[1] * r[2] - Ω[2] * r[1]))
     end
     return shift_s, shift_vtan
 end
