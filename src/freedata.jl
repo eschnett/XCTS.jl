@@ -18,25 +18,32 @@ using LinearAlgebra: det, tr, inv, dot
 using ForwardDiff: ForwardDiff
 
 """
-    SuperposedKerrSchild(components, centers, widths)
+    SuperposedKerrSchild(components, centers, widths; velocities = zeros)
 
 Low-level constructor. `components` is a vector of `SpacetimeMetrics.AbstractMetric`
 (each typically a boosted/translated `KerrSchild`), `centers` their spatial centres
 (3-vectors), `widths` their Gaussian attenuation widths (`Inf` disables attenuation).
+`velocities` are the holes' physical 3-velocities (default 0): the components must already
+move at them, since they are not applied here; they only tell the excision boundary
+conditions of `solve_xcts` how each hole moves.
 """
 struct SuperposedKerrSchild{C <: Tuple} <: SpacetimeMetrics.AbstractMetric
     components :: C      # Tuple of AbstractMetric — concrete element types ⇒ type-stable, allocation-free eval
     centers    :: Vector{SVector{3, Float64}}
     widths     :: Vector{Float64}
+    velocities :: Vector{SVector{3, Float64}}   # each hole's physical velocity (for the excision BCs)
 end
 
-function SuperposedKerrSchild(components, centers, widths)
+function SuperposedKerrSchild(components, centers, widths; velocities = nothing)
     n = length(components)
     (length(centers) == n && length(widths) == n) ||
         throw(ArgumentError("components, centers, widths must have equal length"))
+    vs = velocities === nothing ? fill(zero(SVector{3, Float64}), n) :
+         [SVector{3, Float64}(v[1], v[2], v[3]) for v in velocities]
+    length(vs) == n || throw(ArgumentError("velocities must have one entry per component"))
     comps = Tuple(components)
     return SuperposedKerrSchild{typeof(comps)}(comps, [SVector{3, Float64}(c) for c in centers],
-                                               collect(Float64, widths))
+                                               collect(Float64, widths), vs)
 end
 
 # A single Kerr-Schild hole with spin of arbitrary magnitude AND direction. `spin`
@@ -75,6 +82,7 @@ function SuperposedKerrSchild(holes::AbstractVector{<:NamedTuple})
     comps = SpacetimeMetrics.AbstractMetric[]
     centers = SVector{3, Float64}[]
     widths = Float64[]
+    velocities = SVector{3, Float64}[]
     for h in holes
         comp = _spinned_kerrschild(h.mass, get(h, :spin, 0.0))
         vel = SVector{3, Float64}(get(h, :velocity, (0.0, 0.0, 0.0)))
@@ -84,8 +92,9 @@ function SuperposedKerrSchild(holes::AbstractVector{<:NamedTuple})
         push!(comps, comp)
         push!(centers, pos)
         push!(widths, float(get(h, :width, Inf)))
+        push!(velocities, vel)
     end
-    return SuperposedKerrSchild(comps, centers, widths)
+    return SuperposedKerrSchild(comps, centers, widths; velocities)
 end
 
 # Superpose the 3+1 ADM variables (NOT the 4-metric): each hole contributes its
