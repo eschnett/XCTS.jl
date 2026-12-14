@@ -190,7 +190,9 @@ Measured times (2026-12-13):
 | Run | Where | Time |
 |---|---|---|
 | quick | laptop, 3 processes of 1 thread, no bounds checks | 132 s (groups of 131, 80 and 119 s) |
+| quick | GitHub, Julia 1, bounds checks forced, 3 processes | job 7m15s, setup included |
 | gate | laptop, each file alone at 1 thread | 617 s in all; the heaviest files `adaptive_tests` 151 s, `horizon_bc_tests` 144 s |
+| gate | Symmetry, job 638006 (32 cores a run) | bounds-checked at 1 thread 340 s, at 4 threads 170 s |
 
 **(open)** The quick run's peak resident memory on the laptop is 4.9, 4.1 and 3.7 GB in its
 three processes, about 12.7 GB, above TESTING.md's 8 GB for the local run.

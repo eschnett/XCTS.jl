@@ -5,7 +5,11 @@ name: CI
 # - quick: a pull request and a push to `main` run the quick tier on Linux, bounds checks
 #   forced, on the default budget of three cores (three processes of one thread), each job
 #   within ten minutes. Julia 1.11 is XCTS's floor (`[sources]` needs it; Erik keeps it,
-#   2026-12-13), and the latest release runs beside it.
+#   2026-12-13), and the latest release runs beside it. The floor's job does not force
+#   bounds checks: Julia 1.11 cannot use the precompiled images under `--check-bounds=yes`,
+#   so each test process compiled everything again, and the job ran out of its 15 minutes
+#   (2026-12-14, the first group alone 771 s against 131 s on the laptop). It checks the
+#   floor; the bounds are checked by the latest release's job, the gate and the schedule.
 # - scheduled: the gate tier, daily when `main` changed in the last day and every Monday
 #   regardless, for what changes without a push here (the registry, and the siblings taken
 #   from `main` by path): Linux at one and at four threads with bounds checks forced, and
@@ -46,7 +50,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["1.11", "1"]
+        include:
+          - version: "1.11"
+            check_bounds: auto
+          - version: "1"
+            check_bounds: "yes"
     # Precompiled code for one fixed CPU, not the runner's own: GitHub's runners have
     # different x86 CPUs, and a cache built for `native` on one is refused by another.
     env:
@@ -73,7 +81,7 @@ jobs:
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
-          check_bounds: 'yes'
+          check_bounds: ${{ matrix.check_bounds }}
           coverage: false
         env:
           JULIA_NUM_THREADS: 1

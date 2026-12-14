@@ -100,8 +100,9 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
 
 - Remote: `origin`, https://github.com/eschnett/XCTS.jl (public). Main branch: `main`.
   Ask before every push.
-- CI (`.github/workflows/CI.yml`): the quick run (the quick tier, bounds checks forced,
-  Julia 1.11 and the latest) on pull requests and pushes to `main`, and the scheduled run
+- CI (`.github/workflows/CI.yml`): the quick run (the quick tier, at the latest Julia with
+  bounds checks forced, and at the floor 1.11 without, which is too slow there with them)
+  on pull requests and pushes to `main`, and the scheduled run
   (the gate tier at one and four threads, and macOS) daily when `main` changed and weekly.
   The siblings are cloned from their GitHub `main`, so a sibling's unpushed commits can
   make CI fail where the laptop passes. Markdown-only changes run nothing.
