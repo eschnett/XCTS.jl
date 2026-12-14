@@ -56,7 +56,10 @@ function assemble_loworder_jacobian(U::AbstractVector{Float64}, dof::DofHandler{
     M = _lor_pattern(Xn, l2g, p, mesh.Ne, ndofs, F)
     colptr = M.colptr; rowval = M.rowval; nzval = M.nzval
     ntasks = Threads.nthreads()
-    nbe = max(1, 2^15 ÷ nsub)                     # elements a batch: ≈ 2^15 sub-cells, 420 MB
+    # elements a batch: ≈ 2^15 sub-cells (a 420 MB buffer), or the whole mesh if smaller — a
+    # buffer the size of the batch is allocated on every call, and a small mesh must not pay
+    # for a large one (the quick tier on GitHub ran 2–4 times slower with it).
+    nbe = min(mesh.Ne, max(1, 2^15 ÷ nsub))
     Kb = Array{Float64, 3}(undef, 8 * NF, 8 * NF, nbe * nsub)
     Gb = Vector{NTuple{8, Int}}(undef, nbe * nsub)    # corner DOFs; (0, …) for an i⁰ sub-cell
     ncol = NF * ndofs
