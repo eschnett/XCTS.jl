@@ -10,13 +10,13 @@
 # Residual weak forms (test functions v scalar, w vector, r scalar):
 #   rH = ∫ ∇v·(γ̃ᵘ∇ψ) + (⅛R̃ψ + 1/12 K²ψ⁵ − ⅛W̃ψ⁻⁷) v
 #   rM = ∫ ½ Ã^{ij} lower(L̃w)_{ij} + ⅔ ψ⁶ (w·∇K)
-#   rL = ∫ ∇r·(γ̃ᵘ∇Q) + (Q[⅞ψ⁻⁸W̃ + 5/12 ψ⁴K² + ⅛R̃] + ψ⁵(β·∇K)) r
+#   rL = ∫ ∇r·(γ̃ᵘ∇Q) + (Q[⅞ψ⁻⁸W̃ + 5/12 ψ⁴K² + ⅛R̃] + ψ⁵(β·∇K − ∂_tK)) r
 # with the conformal longitudinal operator and traceless extrinsic curvature
 #   M[i,j] = ∇̃_j β^i = ∂_j β^i + Σ_l Γ̃^i_{jl} β^l ,
 #   (L̃β)^{ij} = (Mγ̃ᵘ)^{ij} + (Mγ̃ᵘ)^{ji} − ⅔ tr(M) γ̃^{ij} ,
 #   Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}] ,   lower(A)_{ij} = γ̃_{ik}A^{kl}γ̃_{lj} ,   W̃ = Ã^{ij} lower(Ã)_{ij} .
 #
-# The ψ/β/Q-INDEPENDENT free data (γ̃ᵘ, γ̃ᵈ, Γ̃, R̃, K, ∇K — Γ̃ and R̃ are expensive
+# The ψ/β/Q-INDEPENDENT free data (γ̃ᵘ, γ̃ᵈ, Γ̃, R̃, K, ∇K, ũ, ∂_tK — Γ̃ and R̃ are expensive
 # nested-AD) is precomputed once at every Gauss point. The Jacobian is built by
 # element-level ForwardDiff of the element residual (the coupled Jacobian is
 # NON-symmetric ⇒ solved with `solve_dirichlet_lu`, not Cholesky). The line search
@@ -55,7 +55,10 @@ struct CoupledFreeData{T}
     K  :: T                               # mean curvature
     gK :: SVector{3, T}                   # ∇K
     u  :: SMatrix{3, 3, T, 9}             # ũ^{ij} = γ̃^{ik}γ̃^{jl}∂_tγ̃_{kl} (`conformal_time_derivative`)
+    dtK :: T                              # ∂_t K (`mean_curvature_time_derivative`)
 end
+# Without ∂_t K: the extended system's ∂_t K = 0 (holes at rest).
+CoupledFreeData(γu, γd, Γ, R, K, gK, u) = CoupledFreeData(γu, γd, Γ, R, K, gK, u, zero(K))
 
 # Conformal longitudinal operator (L̃β)^{ij} from M[i,j] = ∇̃_j β^i and γ̃ᵘ.
 @inline function _Lf(M::SMatrix{3, 3}, γu::SMatrix{3, 3})
@@ -135,7 +138,7 @@ const _SVALCOL = (1, 5, 6, 7, 17)              # state index of each field's VAL
 const _SGRADCOL = ((2, 3, 4), (8, 11, 14), (9, 12, 15), (10, 13, 16), (18, 19, 20))  # gradient indices
 
 function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, Γ,
-                     R̃, K, ∇K::SVector{3}, ũ::SMatrix{3, 3}) where {T}
+                     R̃, K, ∇K::SVector{3}, ũ::SMatrix{3, 3}, dtK) where {T}
     ψ = s[1]
     ∇ψ = SVector(s[2], s[3], s[4])
     b1 = s[5]; b2 = s[6]; b3 = s[7]
@@ -152,7 +155,7 @@ function _fluxsource(s::SVector{20, T}, γu::SMatrix{3, 3}, γd::SMatrix{3, 3}, 
     Sψ = R̃ * ψ / 8 + K^2 * ψ^5 / 12 - W̃ * ψ^(-7) / 8
     FQ = γu * ∇Q
     βgK = b1 * ∇K[1] + b2 * ∇K[2] + b3 * ∇K[3]
-    SQ = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * βgK
+    SQ = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * (βgK - dtK)
     σ1 = _trΓ(Ãmix, Γ, 1) + (2 / 3) * ψ^6 * ∇K[1]
     σ2 = _trΓ(Ãmix, Γ, 2) + (2 / 3) * ψ^6 * ∇K[2]
     σ3 = _trΓ(Ãmix, Γ, 3) + (2 / 3) * ψ^6 * ∇K[3]
@@ -203,7 +206,7 @@ function _coupled_element_residual!(Re, uloc, tq::TensorQuadrature{3}, wcol, Jic
         γu∇ψ = γu * ∇ψ
         γu∇Q = γu * ∇Q
         sH = R̃ * ψ / 8 + K^2 * ψ^5 / 12 - W̃ * ψ^(-7) / 8
-        sL = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * βgK
+        sL = Q * (7 * ψ^(-8) * W̃ / 8 + 5 * ψ^4 * K^2 / 12 + R̃ / 8) + ψ^5 * (βgK - fd.dtK)
         wq = wcol[qf]
         for a in 1:nl
             va = V[qf, a]
@@ -362,7 +365,7 @@ function assemble_coupled_jacobian_tangent(U::AbstractVector{Float64}, dof::DofH
                     end
                     s = _state_at(uloc, qf, nl, V, B, Jiq)
                     fd = fdcol[qf]
-                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u), s)
+                    dG = ForwardDiff.jacobian(z -> _fluxsource(z, fd.γu, fd.γd, fd.Γ, fd.R, fd.K, fd.gK, fd.u, fd.dtK), s)
                     wq = wcol[qf]
                     for b in 1:nl
                         vb = V[qf, b]; gb = ga[b]
@@ -636,7 +639,8 @@ so it enters only the residual.
 motion goes into the holes' velocities.
 
 `lapse` chooses the system. `:solved` (the default) is the EXTENDED system: Q is solved
-from the lapse equation with ∂_t K = 0. `:fixed` is STANDARD XCTS: the densitized lapse
+from the lapse equation with ∂_t K of the free data (`mean_curvature_time_derivative`: zero
+for holes at rest, −V·∇K for a moving one). `:fixed` is STANDARD XCTS: the densitized lapse
 α̃ = αψ⁻⁶ is free data, taken from the background (`lapse(m, x) · conformal_factor(m,
 x)⁻⁶`), and only the Hamiltonian and momentum constraints are solved; Q stays a field,
 tied to ψ by the nodal equation Q = α̃ψ⁷ (`_lapse_residual!`), so every consumer of the
@@ -680,12 +684,6 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         throw(ArgumentError("lapse must be :solved (extended XCTS) or :fixed (standard XCTS, " *
                             "the densitized lapse from the background), got :$lapse"))
     fixed_lapse = lapse === :fixed
-    vfree = _default_velocities(m)
-    (!fixed_lapse && ((vfree !== nothing && any(v -> any(!iszero, v), vfree)) ||
-                      (horizon_velocity !== nothing && any(v -> any(!iszero, v), horizon_velocity)))) &&
-        @warn "solve_xcts: moving holes with `lapse = :solved`. The extended system imposes " *
-              "∂_t K = 0, which a moving hole does not satisfy (∂_t K = −V·∇K), so the solution is " *
-              "off at first order in v (a boosted hole's P_ADM ~12% low). Use `lapse = :fixed`." maxlog = 1
 
     refel = ReferenceElement(Float64, p)
     qr = QuadratureRule(refel, q)
@@ -711,7 +709,8 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                                conformal_christoffel(m, x), conformal_ricci_scalar(m, x),
                                mean_curvature(m, x),
                                ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)),
-                               conformal_time_derivative(m, x))
+                               conformal_time_derivative(m, x),
+                               fixed_lapse ? 0.0 : mean_curvature_time_derivative(m, x))   # only the lapse equation uses ∂_t K
     end
     P = precompute_gauss(mesh, tq, freedata)
 

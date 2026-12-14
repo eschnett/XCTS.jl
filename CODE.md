@@ -110,10 +110,14 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
   ([Measurements](#measurements)); with `ũ = 0` it does not, and P_ADM is wrong. `ũ = 0`
   for holes at rest. The free data record each hole's velocity (`velocities`), which the
   excision shift condition uses ([Boundary conditions](#boundary-conditions)).
-- **Moving holes need `lapse = :fixed`.** The extended system imposes ∂_t K = 0, which a
-  moving hole violates (∂_t K = −V·∇K): with it, a boosted hole's P_ADM is ~12% low at every
-  v from 0.05 to 0.2 and every resolution, and `solve_xcts` warns. **(open)** ∂_t K taken
-  from the free data (as `ũ` is) would make the extended system usable for moving holes.
+- **∂_t K.** The extended system (`lapse = :solved`) takes ∂_t K from the free data
+  (`mean_curvature_time_derivative`; for `SuperposedKerrSchildSpEC`, of the direct sum
+  Σₐ wₐ Kₐ). It is zero at rest and −V·∇K for a moving hole. With ∂_t K = 0, as before, a
+  boosted hole's P_ADM came out 12% low at every v and resolution; with it, P_ADM/γMv =
+  0.985 at p = 3 and 1.006 at p = 4 (v = 0.2), as good as the standard system.
+- **(open)** `ũ` and ∂_t K move each hole's own metric but not its attenuation window
+  wₐ(x − cₐ), which stays at cₐ; with finite widths the free data's time derivatives miss the
+  window's motion.
 - A single hole reduces to bare Kerr-Schild (width = Inf; SpEC ≡ 3+1 for one hole).
 - **Mass convention:** the individual (bare) masses sum to 1 — e.g. M₁ = M₂ = ½
   for the equal-mass binary, M = 1 for the single hole.
@@ -140,7 +144,8 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
       β = β_corot − Ω₀ × x with Ω₀ × cₐ = Vₐ, and every moving hole needs it, also when the
       centre of mass is at rest. On a boosted Kerr-Schild horizon β = αs − V holds exactly.
       A hole at v = 0.2 on a round excision at 2M gives P_ADM/γMv = 0.980 at p = 3 and 0.996
-      at p = 4 (standard XCTS); without −V, Newton stalls.
+      at p = 4 in the standard system, 0.985 and 1.006 in the extended one; without −V,
+      Newton stalls.
     - **Spin** −Ω⃗ₐ × (x − cₐ): the horizon's angular velocity (`horizon_omega`, one 3-vector
       per hole); the sign is Kerr's, and `kerr_horizon_omega(M, a⃗)` gives a Kerr hole's
       Ω⃗_H = a⃗/(r₊² + a²). A spinning hole at rest on a round excision at r₊ with Kerr's Ω⃗_H
@@ -199,14 +204,14 @@ since XCTS does not depend on TreeAMR and keeps Julia 1.11). The test files and 
 weights are in `test/test_groups.jl`; every file runs on its own.
 
 - **quick** keeps every claim at its cheapest instantiation: the conforming-shell solves
-  and BCs, Kerr's horizon angular velocity, β = αs − V on a boosted horizon and the
-  per-hole shift-BC data (no solve), one
+  and BCs, Kerr's horizon angular velocity, β = αs − V on a boosted horizon, ∂_t K of the
+  free data and the per-hole shift-BC data (no solve), one
   mortar solve (matrix-free, fixed lapse), the h-refinement path of the
   adaptive driver, the solved-data diagnostics, the constraints on the conforming single
   hole, and the binary setup.
 - **gate** adds the instantiations that cost most: the Neumann-lapse solve, the
   isolated-horizon BCs on a mortar mesh, a spinning hole with Kerr's Ω⃗_H and a boosted
-  hole with its horizon velocity (`horizon_bc_tests`), the adaptive p-refinement to
+  hole with its horizon velocity in both systems (`horizon_bc_tests`), the adaptive p-refinement to
   `p = 5` (`adaptive_tests`), the mortar domain norms (`constraints_tests`), and the
   matrix-free solves on a mortar mesh without BCs and with the Robin and shift BCs
   (`matfree_tests`).

@@ -197,6 +197,13 @@ function mean_curvature(m::SuperposedKerrSchildSpEC, xs)
     return _superpose_K(b.components, b.centers, b.widths, 1, xs3, _slice_point(xs3), zero(T))
 end
 
+function mean_curvature_time_derivative(m::SuperposedKerrSchildSpEC, xs)
+    xs3 = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    b = m.base
+    return ForwardDiff.derivative(t -> _superpose_K(b.components, b.centers, b.widths, 1, xs3,
+                                                    SVector(t, xs3[1], xs3[2], xs3[3]), zero(t)), 0.0)
+end
+
 """
     adm_fields(m, xs) -> (; γ, ∂γ, K)
 
@@ -262,6 +269,25 @@ function conformal_time_derivative(m::SpacetimeMetrics.AbstractMetric, xs)
     γ̃u = inverse_conformal_metric(m, x)
     dγ̃ = dγ̃ - (tr(γ̃u * dγ̃) / 3) * γ̃d
     return γ̃u * dγ̃ * γ̃u
+end
+
+"""
+    mean_curvature_time_derivative(m, xs) -> Real
+
+`∂_t K` of the free data at `t = 0`: the time derivative of [`mean_curvature`](@ref) along
+the free data's own spacetime (for `SuperposedKerrSchildSpEC`, of the direct superposition
+`Σₐ wₐ Kₐ`, each hole's `Kₐ` moving with it and the attenuations `wₐ` fixed, as for `ũ`). It
+enters the extended system's lapse equation, which otherwise imposes `∂_t K = 0`. Zero for
+a hole at rest; a boosted hole has `∂_t K = −V·∇K`.
+"""
+function mean_curvature_time_derivative(m::SpacetimeMetrics.AbstractMetric, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    function Kt(t)
+        p = SVector(t, x[1], x[2], x[3])
+        γ = SpacetimeMetrics.adm_decompose(m, p)[3]
+        return tr(inv(γ) * SpacetimeMetrics.ExtrinsicCurvature(m, p))
+    end
+    return ForwardDiff.derivative(Kt, 0.0)
 end
 
 """

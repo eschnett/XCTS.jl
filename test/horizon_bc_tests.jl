@@ -7,8 +7,8 @@
 #   (c) the full BC set composes with the non-conforming mortar reduction;
 #   (d) per-hole horizon angular velocities: Kerr's sign and value, each excision node
 #       on its own hole, and a spinning hole solved with Kerr's Ω⃗_H;
-#   (e) moving holes: β = αs − V on a boosted horizon, the velocities from the free data, and
-#       a boosted hole solved with and without −V.
+#   (e) moving holes: β = αs − V on a boosted horizon, the velocities and ∂_t K from the free
+#       data, and a boosted hole solved in the standard and the extended system.
 # Single-BH validation uses the direct LU (`linear = :lu`, machine precision).
 
 using Test
@@ -17,6 +17,7 @@ using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh, is_conforming
 using HexCGSEM: ReferenceElement
 using StaticArrays: SVector
 using LinearAlgebra: cross, dot, norm
+using ForwardDiff: ForwardDiff
 
 @testset "apparent-horizon Robin BC closure on ψ" begin
     # Schwarzschild Kerr–Schild, M = 1: apparent horizon at r = 2M = 2. The residual
@@ -200,22 +201,36 @@ end
     _, vs = XCTS._shift_bc_data(mh, coords, 1:2, cs, Ωs, Vs)
     @test vs[1] ≈ -Vs[1] - cross(Ωs[1], coords[1] - cs[1])
     @test vs[2] ≈ -Vs[2]
+
+    # ∂_t K of the free data, for the extended system's lapse equation: −V·∇K for a moving
+    # hole (plain and SpEC, whose K is superposed directly), zero at rest. Unattenuated: the
+    # attenuation window stays in place while the hole moves (as for ũ).
+    for mk in (SuperposedKerrSchild, SuperposedKerrSchildSpEC)
+        mb = mk([(mass = 0.5, velocity = Tuple(V), position = Tuple(c))])
+        for x in (SVector(2.5, 0.3, -0.2), SVector(0.0, 1.5, 1.0))
+            gK = ForwardDiff.gradient(y -> mean_curvature(mb, y), x)
+            @test mean_curvature_time_derivative(mb, x) ≈ -dot(V, gK) rtol = 1e-12
+        end
+    end
+    @test mean_curvature_time_derivative(SuperposedKerrSchild([(mass = 1.0,)]), SVector(2.5, 0.3, 0.1)) == 0
 end
 
 @tier :gate @testset "a boosted hole with the horizon velocity" begin
-    # A hole moving at v = 0.2 on a round excision at r = 2M (the horizon to O(v²)), standard
-    # XCTS (`lapse = :fixed`; the extended system's ∂_t K = 0 is wrong for a moving hole). With
-    # −V (the free data's velocity, the default) the solve converges near the boosted background
-    # and P_ADM ≈ γMv. (Without −V, `horizon_velocity = [(0, 0, 0)]`, Newton stalls at ‖R‖ ≈ 0.1.)
+    # A hole moving at v = 0.2 on a round excision at r = 2M (the horizon to O(v²)), in the
+    # standard system and in the extended one (with ∂_t K = −V·∇K from the free data). With −V
+    # (the free data's velocity, the default) each solve converges near the boosted background
+    # and P_ADM ≈ γMv. (Without −V Newton stalls; without ∂_t K, P_ADM is 12% low.)
     M, v = 1.0, 0.2
     γ = 1 / sqrt(1 - v^2)
     m = SuperposedKerrSchild([(mass = M, velocity = (v, 0.0, 0.0))])
-    mesh = make_shell_mesh(Float64, 2M, Inf, 2; M_r = 2, inner_bc = :dirichlet)
-    s = solve_xcts(m, mesh, 3; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, lapse = :fixed,
-                   init = :seed, linear = :lu)
-    a = adm_quantities(m, s.U, s.dof, mesh, ReferenceElement(Float64, 3))
-    @test s.result.converged && s.result.iters ≤ 6
-    @test isapprox(a.P_ADM[1], γ * M * v; rtol = 0.03)
-    @test isapprox(a.M_ADM, γ * M; rtol = 0.02)
-    @test s.relβ < 1e-2 && s.relψ < 1e-4
+    for lapse in (:fixed, :solved)
+        mesh = make_shell_mesh(Float64, 2M, Inf, 2; M_r = 2, inner_bc = :dirichlet)
+        s = solve_xcts(m, mesh, 3; horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, lapse,
+                       init = :seed, linear = :lu)
+        a = adm_quantities(m, s.U, s.dof, mesh, ReferenceElement(Float64, 3))
+        @test s.result.converged && s.result.iters ≤ 6
+        @test isapprox(a.P_ADM[1], γ * M * v; rtol = 0.03)
+        @test isapprox(a.M_ADM, γ * M; rtol = 0.02)
+        @test s.relβ < 1e-2 && s.relψ < 1e-4
+    end
 end
