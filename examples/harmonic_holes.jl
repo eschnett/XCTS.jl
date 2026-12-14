@@ -59,7 +59,7 @@ centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2,
 d == 0 && vr != 0 && error("vr: a radial velocity needs a pair (d > 0)")
 velocities = d == 0 ? [SVector(0.0, vt, 0)] : [SVector(-vr, vt, 0), SVector(vr, -vt, 0)]
 # The low-level constructor takes each component already in place, and moving: `centers` are
-# the attenuations' centres only. `boost` boosts the frame, so a hole moving at `vel` is
+# the attenuations' centres, and `velocities` only tell the excision BCs how the holes move. `boost` boosts the frame, so a hole moving at `vel` is
 # boosted by `−vel`.
 function place(c, vel)
     h = Harmonic(Mass, 0.0)
@@ -67,7 +67,7 @@ function place(c, vel)
     return iszero(c) ? h : translate(h, SVector(0.0, c[1], c[2], c[3]))
 end
 m = SuperposedKerrSchildSpEC(SuperposedKerrSchild([place(c, v) for (c, v) in zip(centers, velocities)],
-                                                  centers, [ell for _ in centers]))
+                                                  centers, [ell for _ in centers]; velocities))
 mesh = d == 0 ?
     make_one_hole_ball_mortar_mesh(Float64, R1, Inf, Mt; L, A, M_f, M_h, M_i, M_s,
                                    inner_bc = :dirichlet, outer_bc = :dirichlet) :
