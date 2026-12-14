@@ -1,0 +1,37 @@
+# The full tier (TreeAMR's TESTING.md, "Full, on a cluster"): every test, the binary solve
+# included, on one CPU node, two ways side by side. Before the pull request that lands a
+# milestone is merged, before a release that breaks the API, and once in any week in which
+# `main` changed (the scheduled task `tree-weekly-full-run`). Replaces `run.sh test`.
+#
+#     simlaunch snapshot ~/src/jl/XCTS --study <study> --rev <commit>
+#     simlaunch prepare <study> --site symmetry --spec jobs/full.toml
+#     simlaunch submit <study> jobs/full.toml --site symmetry
+name = "full"
+description = "XCTS's full tier: bounds-checked, and on threads"
+env = "test"
+mode = "parallel"
+
+[vars]
+XCTS_TEST_TIER = "full"
+TREE_TEST_VERBOSE = "1"
+
+[site.symmetry]                     # one AMD node, 64 cores; amddebugq by the profile's rule
+time = "1:00:00"
+
+[[run]]
+label = "bounds"
+cmd = "test/runtests.jl"
+threads = 1
+julia_args = ["--check-bounds=yes"]
+vars = { TREE_TEST_CORES = "32" }
+
+[[run]]
+label = "threads"
+cmd = "test/runtests.jl"
+threads = 4
+vars = { TREE_TEST_CORES = "32" }
+
+# One line a run, as the weekly full run reads it: `full full-threads: XCTS tests, full
+# tier: passed in 412 s`.
+[after]
+cmd = "for d in $SIMLAUNCH_JOBDIRS; do echo \"full $(basename \"$(dirname \"$d\")\"): $(grep -h '^XCTS tests, ' \"$d\"/output.log | tail -1)\"; done"

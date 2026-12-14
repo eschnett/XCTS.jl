@@ -104,7 +104,8 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         _check_solve(make_shell_mesh(Float64, 1.5, Inf, 2; M_r = 2, inner_bc = :dirichlet))
     end
 
-    @testset "matrix-free solve = :lu solution (mortar, no BC)" begin
+    # The quick tier keeps one mortar solve (fixed lapse) and the conforming one.
+    @tier :gate @testset "matrix-free solve = :lu solution (mortar, no BC)" begin
         _progress("mortar one-hole solve")
         mesh = make_one_hole_ball_mortar_mesh(Float64, 1.5, Inf, 4; M_f = 2, M_h = 1, M_i = 1, M_s = 1,
                                               inner_bc = :dirichlet)
@@ -124,7 +125,7 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         _check_solve(mesh; C = C, indep = indep, lapse = :fixed)
     end
 
-    @testset "matrix-free solve = :lu solution (horizon Robin + shift BC)" begin
+    @tier :gate @testset "matrix-free solve = :lu solution (horizon Robin + shift BC)" begin
         _progress("shell AH + shift solve")
         _check_solve(make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :excision);
                      horizon_bc = true, shift_bc = true)

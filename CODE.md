@@ -165,9 +165,35 @@ metrics may belong in those packages rather than here.
 
 ## Tests
 
-`Pkg.test()` covers the single-BH machine-precision solves, the isolated-horizon BCs (on
-conforming and mortar meshes), the independent constraint / ADM diagnostics, and a binary
-setup smoke test (the full binary solve is gated behind the `XCTS_RUN_BINARY` env var).
+The suite covers the single-BH machine-precision solves, the isolated-horizon BCs (on
+conforming and mortar meshes), the matrix-free path against the assembled one, the
+independent constraint / ADM diagnostics, the adaptive driver, `ũ` for a boosted hole, and
+the binary setup and solve. It follows TreeAMR's
+[TESTING.md](https://github.com/eschnett/TreeAMR.jl/blob/main/TESTING.md): three nested
+tiers chosen by `XCTS_TEST_TIER`, with TreeAMR's runner (`test/shared/TreeTests.jl`, a copy,
+since XCTS does not depend on TreeAMR and keeps Julia 1.11). The test files and their
+weights are in `test/test_groups.jl`; every file runs on its own.
+
+- **quick** keeps every claim at its cheapest instantiation: the conforming-shell solves
+  and BCs, one mortar solve (matrix-free, fixed lapse), the h-refinement path of the
+  adaptive driver, the solved-data diagnostics, the constraints on the conforming single
+  hole, and the binary setup.
+- **gate** adds the instantiations that cost most: the Neumann-lapse solve and the
+  isolated-horizon BCs on a mortar mesh (`horizon_bc_tests`), the adaptive p-refinement to
+  `p = 5` (`adaptive_tests`), the mortar domain norms (`constraints_tests`), and the
+  matrix-free solves on a mortar mesh without BCs and with the Robin and shift BCs
+  (`matfree_tests`).
+- **full** adds the binary solve (`binary_tests`), which is cluster-sized.
+
+Measured times (2026-12-13):
+
+| Run | Where | Time |
+|---|---|---|
+| quick | laptop, 3 processes of 1 thread, no bounds checks | 132 s (groups of 131, 80 and 119 s) |
+| gate | laptop, each file alone at 1 thread | 617 s in all; the heaviest files `adaptive_tests` 151 s, `horizon_bc_tests` 144 s |
+
+**(open)** The quick run's peak resident memory on the laptop is 4.9, 4.1 and 3.7 GB in its
+three processes, about 12.7 GB, above TESTING.md's 8 GB for the local run.
 
 ## Measurements
 

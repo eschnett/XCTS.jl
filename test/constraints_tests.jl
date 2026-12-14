@@ -81,7 +81,8 @@ end
         end
     end
 
-    @testset "domain norms on a NON-CONFORMING mortar mesh (single hole)" begin
+    # The quick tier keeps the conforming single hole.
+    @tier :gate @testset "domain norms on a NON-CONFORMING mortar mesh (single hole)" begin
         # constraint_norms / constraint_norms_exact must work on a mortar mesh and on
         # SOLVED data from the mortar (C/indep) coupled solve.
         m = SuperposedKerrSchild([(mass = 1.0,)])

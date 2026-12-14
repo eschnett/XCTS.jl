@@ -1,0 +1,45 @@
+# The gate (TreeAMR's TESTING.md, "Gate, on a cluster"): the gate tier of the suite on one
+# CPU node, two ways side by side, on the head commit of a pull request before it is merged.
+# `ci/gate.sh` snapshots the commit, submits this spec, and posts the result as the commit
+# status `gate`; by hand:
+#
+#     simlaunch snapshot ~/src/jl/XCTS --study <study> --rev <commit>
+#     simlaunch prepare <study> --site symmetry --spec jobs/gate.toml
+#     simlaunch submit <study> jobs/gate.toml --site symmetry
+#
+# The budget is ten minutes of run time; the job asks for twenty, since a short job is
+# backfilled sooner. The node's cores are shared out through `TREE_TEST_CORES`, by which each
+# run sizes itself (`test/test_groups.jl`). XCTS has no MPI and no device code, so there is
+# no MPI run and no `jobs/gate-gpu.toml`.
+name = "gate"
+description = "XCTS's gate tier: bounds-checked, and on threads"
+env = "test"
+mode = "parallel"
+
+[vars]
+XCTS_TEST_TIER = "gate"
+TREE_TEST_VERBOSE = "1"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "20:00"
+
+# The whole tier under forced bounds checks, at one thread: the solver's kernels read
+# `@inbounds`, and GitHub's quick run checks bounds on the quick tier only.
+[[run]]
+label = "bounds"
+cmd = "test/runtests.jl"
+threads = 1
+julia_args = ["--check-bounds=yes"]
+vars = { TREE_TEST_CORES = "32" }
+
+# The whole tier on four threads: the threaded matrix-free JVP/VJP and precompute.
+[[run]]
+label = "threads"
+cmd = "test/runtests.jl"
+threads = 4
+vars = { TREE_TEST_CORES = "32" }
+
+# One line a run, for `ci/gate.sh`: the run's last line says whether it passed and how long
+# it took.
+[after]
+cmd = "for d in $SIMLAUNCH_JOBDIRS; do echo \"gate $(basename \"$(dirname \"$d\")\"): $(grep -h '^XCTS tests, ' \"$d\"/output.log | tail -1)\"; done"

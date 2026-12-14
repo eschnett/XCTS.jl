@@ -4,8 +4,8 @@
 #
 # Realistic binary solves run on Symmetry (too large for the laptop, and the close
 # common-horizon binary sits at the documented compactness ceiling). Here we check the
-# setup builds and the free data is valid; the full coupled solve runs only when
-# XCTS_RUN_BINARY is set.
+# setup builds and the free data is valid; the full coupled solve runs only in the full
+# tier (`XCTS_TEST_TIER=full`).
 #
 # Mass convention: the bare masses sum to 1 (M₁ = M₂ = ½). With the AH BC the excision
 # radius R1 IS each hole's horizon (Schwarzschild r₊ = 2M = 1 for M = ½), so the
@@ -35,11 +35,11 @@ using StaticArrays: SVector
     # SpEC direct-K genuinely differs from the 3+1 trace for the (multi-hole) binary.
     @test abs(mean_curvature(m, x) - mean_curvature(SuperposedKerrSchild(holes), x)) > 1e-3
 
-    # Full coupled solve — only on request (binaries run on Symmetry). Exercises the
+    # Full coupled solve — the full tier (binaries run on a cluster). Exercises the
     # whole pipeline: mortar reduction + ψ θ=0 Robin + no-shear shift + ILU-GMRES +
     # dogleg. The close at-rest binary need not converge (compactness ceiling); we
     # check that the solve runs and returns finite fields.
-    if get(ENV, "XCTS_RUN_BINARY", "") != ""
+    @tier :full @testset "full binary solve" begin
         s = solve_xcts(m, mesh, 2; mortar = true, horizon_bc = true, shift_bc = true,
                        orbital_omega = 0.0, linear = :ilu_gmres, globalization = :dogleg,
                        init = :seed, maxit = 5)

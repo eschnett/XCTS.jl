@@ -10,6 +10,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Cluster runs](#cluster-runs)
 - [Repository](#repository)
 - [Momenta](#momenta)
+- [Test tiers](#test-tiers)
 
 ## Origin
 
@@ -59,3 +60,16 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
 - 2026-12-13: `ũ` from the free data (`conformal_time_derivative`) entered every `Ã`, for
   TreeGeneralizedHarmonic's step H5 (the orbit, from data with momenta); `harmonic_holes.jl`
   took per-hole velocities (`v=`, `vr=`) and reports P_ADM, J_ADM and the horizons' spins.
+
+## Test tiers
+
+- Until 2026-12-13 the suite was one list of includes, run whole by `Pkg.test()`, with the
+  binary solve behind `XCTS_RUN_BINARY`; the first GitHub CI (one job per Julia version,
+  four threads, no forced bounds checks) ran over 14 minutes.
+- 2026-12-13: Erik asked for TreeAMR's TESTING.md rules here too, and chose: a copy of
+  TreeAMR's `TreeTests.jl` rather than a TreeAMR test dependency, since TreeAMR needs Julia
+  1.13 and XCTS keeps 1.11; the cluster gate with branch protection on `main` requiring the
+  `gate` status; and XCTS in the weekly full run. The test files were renamed to
+  `*_tests.jl`, `XCTS_TEST_TIER` replaced `XCTS_RUN_BINARY` (the binary solve is the full
+  tier), seven testsets moved to the gate tier, and `jobs/test.toml` became `jobs/gate.toml`
+  and `jobs/full.toml`.

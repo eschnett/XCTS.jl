@@ -46,7 +46,8 @@ end
     @test s3.relψ < 1e-5 && s3.relQ < 1e-4 && s3.relβ < 1e-2
 end
 
-@testset "Neumann lapse (default): converges + clean MOTS" begin
+# The Robin and shift BCs are in the quick tier on the conforming shell, at their cheapest.
+@tier :gate @testset "Neumann lapse (default): converges + clean MOTS" begin
     # The production default `lapse_bc = :neumann` (Cook–Pfeiffer): the lapse is un-pinned, so the
     # solve no longer reproduces the background lapse — but it must still converge, and the excision
     # must remain a marginally-trapped surface (|Θ| → 0). The mass becomes a solve output (the
@@ -88,7 +89,7 @@ end
     @test isapprox(o0.relβ, s2.relβ; rtol = 1e-8)
 end
 
-@testset "AH BCs on a non-conforming mortar mesh" begin
+@tier :gate @testset "AH BCs on a non-conforming mortar mesh" begin
     # The isolated-horizon excision (ψ θ=0 Robin + no-shear shift) on a one-hole-ball
     # MORTAR mesh. The excision sits off the mortar seam, so its DOFs stay independent
     # under the constraint operator — the BCs compose with the mortar reduction.
