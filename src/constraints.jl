@@ -362,7 +362,7 @@ function constraint_norms(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, ref
                                   gb1[i, j, k][2], gb2[i, j, k][2], gb3[i, j, k][2],
                                   gb1[i, j, k][3], gb2[i, j, k][3], gb3[i, j, k][3])  # dβ[i,k]=∂_kβ^i
                 γ = ψ^4 * γ̃d
-                Ãup = (ψ^7 / (2 * Q)) * _Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u)
+                Ãup = (ψ^7 / (2 * Q)) * (_Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u) - conformal_time_derivative(m, x))
                 K = ψ^(-2) * _lower(Ãup, γ̃d) + (Kmean / 3) * γ
                 return (γ, K)
             end

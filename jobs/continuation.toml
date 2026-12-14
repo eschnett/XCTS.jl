@@ -1,0 +1,15 @@
+# The separation continuation to a close binary (examples/continuation_separation.jl
+# <p> <d0> <dtarget>): walk d from well separated to close, warm-starting each step. At p = 2
+# the ramp ran in ~5.5 min on one 64-core node (analysis/REPORT.md §1); p = 4, the
+# production degree, needs a longer `time` (amdq takes up to 24 h). Replaces `run.sh cont`.
+# No laptop table: the script is meant for a compute node.
+name = "continuation"
+description = "XCTS separation continuation to a close binary"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "1:00:00"
+blas_threads = 64
+
+[[run]]
+label = "p2"
+cmd = "examples/continuation_separation.jl 2 8.0 2.2"

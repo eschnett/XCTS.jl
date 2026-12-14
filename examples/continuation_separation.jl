@@ -4,7 +4,8 @@
 # Two SpEC superposed-Kerr-Schild holes (`SuperposedKerrSchildSpEC`: direct mean curvature
 # K = Σₐ wₐ Kₐ, Gaussian attenuation width ≈ separation d) on an ASYMMETRIC two-hole MORTAR
 # mesh compactified to i⁰, with the SpEC isolated-horizon excision BCs (Cook–Pfeiffer θ = 0
-# Robin on ψ + no-shear shift), solved by ILU-preconditioned GMRES Newton–Krylov.
+# Robin on ψ + no-shear shift), solved by matrix-free Newton–Krylov (GMRES with the
+# low-order ILU preconditioner).
 #
 # Each hole carries its own mass, spin (a 3-vector — arbitrary magnitude AND direction), and
 # physical velocity (a 3-vector — head-on / tangential / generic; P_ADM ≈ +γ·mass·velocity).
@@ -86,7 +87,7 @@ freedata(d) = SuperposedKerrSchildSpEC([(; bh1..., position = pos1(d), width = w
                                         (; bh2..., position = pos2(d), width = wfac * d)])
 
 let mesh0 = makemesh(d0), dof0 = DofHandler(mesh0, p)
-    @printf("Separation continuation (SpEC, isolated-horizon BCs, ILU-GMRES), compactified to i⁰\n")
+    @printf("Separation continuation (SpEC, isolated-horizon BCs, matrix-free N–K), compactified to i⁰\n")
     @printf("   M=(%.3f, %.3f)/hole (R₊=(%.3f, %.3f))   d: %.3f → %.3f   width=%.2g·d\n",
             bh1.mass, bh2.mass, R1, R2, d0, dtarget, wfac)
     @printf("   spin₁=%s  spin₂=%s   v₁=%s  v₂=%s\n", bh1.spin, bh2.spin, bh1.velocity, bh2.velocity)
@@ -101,7 +102,7 @@ end
 # Robin on ψ, no-shear shift, and the default Neumann lapse (∂_s(αψ)=0). The frame is
 # asymptotically inertial (β→0 at i⁰); orbital motion, if wanted, goes into per-hole velocities.
 solve_at(d, mesh, u0) = solve_xcts(freedata(d), mesh, p; mortar = true, horizon_bc = true,
-                             shift_bc = true, u0 = u0, init = :seed, linear = :ilu_gmres,
+                             shift_bc = true, u0 = u0, init = :seed, linear = :matrix_free,
                              globalization = :dogleg, tol = tol, maxit = maxit, verbose = verbose)
 
 # Run the apparent-horizon finder from (origin, r_guess) on the SOLVED data. If it converges to

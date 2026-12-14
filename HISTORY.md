@@ -1,0 +1,75 @@
+# XCTS.jl — history
+
+How the package got where it is. The current design is in [CODE.md](CODE.md).
+
+## Contents
+
+- [Origin](#origin)
+- [Linear solver](#linear-solver)
+- [Documentation](#documentation)
+- [Cluster runs](#cluster-runs)
+- [Repository](#repository)
+- [Momenta](#momenta)
+- [Test tiers](#test-tiers)
+
+## Origin
+
+XCTS.jl is the structured/spectral, exact-geometry successor to a Gridap-based prototype
+whose unstructured curved-tet meshes capped accuracy at ~2e-4.
+
+## Linear solver
+
+- 2026-06-28 (commit e85de5d): the package was cleaned up to one supported path — mortar +
+  SpEC + isolated-horizon BCs + assembled ILU-GMRES (`linear = :ilu_gmres`).
+  `analysis/REPORT.md` was re-validated on that path.
+- 2026-07-01 (commit 82520af): matrix-free Newton–Krylov with the low-order preconditioner
+  became the default (`linear = :matrix_free`).
+- 2026-12-13: `README.md` and the binary examples (`examples/solve_binary_bh.jl`,
+  `examples/continuation_separation.jl`) switched from `:ilu_gmres` to `:matrix_free`.
+
+## Documentation
+
+- 2026-12-13: the markdown was reorganized into `README.md`, `CLAUDE.md`, `CODE.md` and
+  `HISTORY.md`; the former `GOAL.md` (the package's goal and supported configuration) was
+  merged into [CODE.md](CODE.md#purpose-and-requirements).
+
+## Cluster runs
+
+- Until 2026-12-13, cluster runs went through `copy-to-symmetry.sh` (rsync of the checkout
+  to a fixed tree on Symmetry), `launch.sh` (`srun` on one exclusive 64-core node,
+  `amddebugq` for an hour by default) and `run.sh <task>` (precompile, then the task).
+- 2026-12-13: the tasks became SimLaunch specs in `jobs/` (`test`, `single`, `binary`,
+  `continuation`, `adaptive`), with the same node, threads, BLAS threads and variables.
+  Snapshots must come from the main checkout: SimLaunch places a worktree's project
+  apart from its `[sources]` siblings.
+
+## Repository
+
+- 2026-12-13: the repository was published as https://github.com/eschnett/XCTS.jl
+  (public; `main` pushed), with GitHub CI for the test suite. The Julia floor was
+  raised from 1.10 to 1.11, which `[sources]` and three of the siblings need.
+
+## Momenta
+
+- Until 2026-12-13 the solver took `ũ_ij = 0` (`Ã = (ψ⁷/2Q)L̃β`), which holds for holes at
+  rest but not for holes that move in the inertial frame. Measured on one harmonic hole at
+  `v = 0.2` (fixed lapse, `R1 = 1/8`): `P_ADM = 0.1077` at `p = 2` and `0.1095` at `p = 4`
+  against `γMv = 0.1021`, `M_ADM = 0.5171` and `0.5172` against `γM = 0.5103`, and β
+  changed by 6 % from the free data. Boosted Kerr-Schild binaries solved before then
+  (`velocity` in `SuperposedKerrSchild`) carry this error; data at rest do not.
+- 2026-12-13: `ũ` from the free data (`conformal_time_derivative`) entered every `Ã`, for
+  TreeGeneralizedHarmonic's step H5 (the orbit, from data with momenta); `harmonic_holes.jl`
+  took per-hole velocities (`v=`, `vr=`) and reports P_ADM, J_ADM and the horizons' spins.
+
+## Test tiers
+
+- Until 2026-12-13 the suite was one list of includes, run whole by `Pkg.test()`, with the
+  binary solve behind `XCTS_RUN_BINARY`; the first GitHub CI (one job per Julia version,
+  four threads, no forced bounds checks) ran over 14 minutes.
+- 2026-12-13: Erik asked for TreeAMR's TESTING.md rules here too, and chose: a copy of
+  TreeAMR's `TreeTests.jl` rather than a TreeAMR test dependency, since TreeAMR needs Julia
+  1.13 and XCTS keeps 1.11; the cluster gate with branch protection on `main` requiring the
+  `gate` status; and XCTS in the weekly full run. The test files were renamed to
+  `*_tests.jl`, `XCTS_TEST_TIER` replaced `XCTS_RUN_BINARY` (the binary solve is the full
+  tier), seven testsets moved to the gate tier, and `jobs/test.toml` became `jobs/gate.toml`
+  and `jobs/full.toml`.

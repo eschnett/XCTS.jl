@@ -237,6 +237,25 @@ function conformal_metric(m::SpacetimeMetrics.AbstractMetric, xs)
 end
 
 """
+    conformal_time_derivative(m, xs) -> SMatrix{3,3}
+
+`ũ^{ij}`: the free data's `ũ_{ij} = ∂_t γ̃_{ij}` at `t = 0`, with both indices raised by
+`γ̃^{ij}`. Traceless (`det γ̃ = 1`; the trace left by roundoff is removed). It enters the
+XCTS conformal traceless extrinsic curvature as `Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}]`.
+Zero for a metric that is static in these coordinates (a hole at rest); a boosted hole
+moves, so its `γ̃` changes in time and only with `ũ` are its data an exact solution.
+"""
+function conformal_time_derivative(m::SpacetimeMetrics.AbstractMetric, xs)
+    x = SVector{3, Float64}(xs[1], xs[2], xs[3])
+    γ̃t(t) = (γ = SpacetimeMetrics.adm_decompose(m, SVector(t, x[1], x[2], x[3]))[3]; γ / det(γ)^(1 // 3))
+    dγ̃ = ForwardDiff.derivative(γ̃t, 0.0)
+    γ̃d = conformal_metric(m, x)
+    γ̃u = inverse_conformal_metric(m, x)
+    dγ̃ = dγ̃ - (tr(γ̃u * dγ̃) / 3) * γ̃d
+    return γ̃u * dγ̃ * γ̃u
+end
+
+"""
     conformal_christoffel(m, xs) -> SArray{Tuple{3,3,3}}
 
 The conformal Christoffel symbols `Γ̃^k_{ij} = ½ γ̃^{kl}(∂_i γ̃_{lj} + ∂_j γ̃_{li} − ∂_l γ̃_{ij})`

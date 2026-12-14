@@ -15,7 +15,7 @@ using XCTS
 using HexMeshes: make_shell_mesh
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, dof_coords,
                 boundary_dofs, gauss_weights, gauss_jacobian_inv, precompute_gauss
-using StaticArrays: SVector
+using StaticArrays: SVector, SMatrix
 using ForwardDiff: ForwardDiff
 using LinearAlgebra: norm
 
@@ -33,7 +33,8 @@ function _coupled_setup(m, p, R1)
     fd(x) = XCTS.CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(m, x),
                                  conformal_christoffel(m, x), conformal_ricci_scalar(m, x),
                                  mean_curvature(m, x),
-                                 ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)))
+                                 ForwardDiff.gradient(y -> mean_curvature(m, y), SVector{3, Float64}(x)),
+                                 conformal_time_derivative(m, x))
     P = precompute_gauss(mesh, tq, fd)
     coords = dof_coords(dof, mesh, refel)
     U = zeros(5ndofs)
@@ -119,4 +120,29 @@ end
         @test nodal ≤ sf.result.rnorm   # each nodal row is one component of the residual
     end
     @test_throws ArgumentError solve_xcts(mS, mesh, 2; lapse = :frozen)
+end
+
+# ũ^{ij} = ∂_tγ̃ in the conformal traceless extrinsic curvature. A boosted Kerr-Schild hole
+# moves, so its γ̃ changes in time: K_ij rebuilt from its exact ψ, β, Q by the solver's
+# formula, ψ⁻² lower(Ã) + (K/3)γ with Ã = (ψ⁷/2Q)[(L̃β) − ũ], is its analytic K_ij only
+# with ũ. A hole at rest has ũ = 0.
+@testset "ũ: a boosted hole's K_ij from its exact fields" begin
+    mrest = SuperposedKerrSchild([(mass = 0.5, spin = 0.2)])
+    mbst = SuperposedKerrSchild([(mass = 0.5, spin = (0.0, 0.1, 0.2), velocity = (0.1, 0.3, -0.2))])
+    for x in (SVector(1.7, 0.4, -0.3), SVector(-0.9, 2.1, 0.8), SVector(0.3, -1.2, 3.0))
+        @test maximum(abs, conformal_time_derivative(mrest, x)) < 1e-13
+        ũ = conformal_time_derivative(mbst, x)
+        @test maximum(abs, ũ) > 1e-2
+        γ̃d = conformal_metric(mbst, x); γ̃u = inverse_conformal_metric(mbst, x)
+        @test abs(sum(γ̃d .* ũ)) < 1e-12                       # traceless
+        ψ = conformal_factor(mbst, x); α = lapse(mbst, x); Q = α * ψ
+        β = SVector{3, Float64}(shift(mbst, x))
+        dβ = SMatrix{3, 3, Float64}(ForwardDiff.jacobian(y -> SVector{3}(shift(mbst, y)), x))
+        M = XCTS._Mcov(dβ, conformal_christoffel(mbst, x), β[1], β[2], β[3])
+        γ = ψ^4 * γ̃d; Km = mean_curvature(mbst, x)
+        Kfrom(u) = ψ^(-2) * XCTS._lower((ψ^7 / (2Q)) * (XCTS._Lf(M, γ̃u) - u), γ̃d) + (Km / 3) * γ
+        Kex = extrinsic_curvature(mbst, x)
+        @test maximum(abs, Kfrom(ũ) - Kex) < 1e-12
+        @test maximum(abs, Kfrom(zero(ũ)) - Kex) > 1e-3        # without ũ it is not
+    end
 end

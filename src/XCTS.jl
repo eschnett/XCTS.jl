@@ -5,7 +5,7 @@ Solve the Einstein constraint equations in the Extended Conformal Thin-Sandwich
 (XCTS) formulation for binary (or single, for testing) superposed-Kerr-Schild black
 holes, discretized with the continuous-Galerkin spectral-element operators of
 `HexCGSEM` on the non-conforming **mortar** meshes of `HexMeshes`, compactified to
-spatial infinity i⁰. See `GOAL.md` for the supported configuration.
+spatial infinity i⁰. See `CODE.md` for the supported configuration.
 
 # Layers
 
@@ -51,7 +51,7 @@ export NewtonResult
 export SuperposedKerrSchild, SuperposedKerrSchildSpEC, ConformalSlice
 export spatial_metric, extrinsic_curvature, mean_curvature, lapse, shift, adm_fields
 export conformal_factor, inverse_conformal_metric, conformal_metric, conformal_christoffel
-export conformal_ricci_scalar, conformal_AA, conformal_hamiltonian_residual
+export conformal_ricci_scalar, conformal_AA, conformal_hamiltonian_residual, conformal_time_derivative
 export horizon_bc_cache, horizon_bc_load, horizon_bc_reaction, horizon_bc_residual
 export apparent_horizon, horizon_quantities, solved_spacetime
 export solve_xcts, assemble_coupled_residual, assemble_coupled_jacobian_tangent

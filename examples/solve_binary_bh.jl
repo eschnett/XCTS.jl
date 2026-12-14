@@ -1,7 +1,7 @@
 # Binary black holes: the supported SpEC superposed-Kerr-Schild construction on a
 # two-hole MORTAR mesh, compactified to i⁰, with the isolated-horizon excision BCs
 # (Cook–Pfeiffer θ=0 Robin on ψ + no-shear shift incl. orbital corotation), solved by
-# ILU-preconditioned GMRES Newton-Krylov. Reports the independent ADM constraint
+# matrix-free Newton–Krylov (GMRES with the low-order ILU preconditioner). Reports the independent ADM constraint
 # violation, the ADM mass & spin at i⁰, and each hole's apparent-horizon mass & spin.
 #
 # Mass convention: bare masses sum to 1 (M₁ = M₂ = ½). The excision radius R1 is each
@@ -32,10 +32,10 @@ mesh = make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, 4; M_f = 2, M_h = 1, 
 refel = ReferenceElement(Float64, p)
 @printf("Binary SKS (SpEC, M=%.2f each) at (±%.2f, 0, 0), two-hole mortar, i⁰; width=%.1f, Ω₀=%.3f\n",
         M, d / 2, d, Ω₀)
-@printf("isolated-horizon excision BCs (θ=0 Robin ψ + no-shear shift); ILU-GMRES; Ne=%d, p=%d\n", mesh.Ne, p)
+@printf("isolated-horizon excision BCs (θ=0 Robin ψ + no-shear shift); matrix-free N–K; Ne=%d, p=%d\n", mesh.Ne, p)
 
 t = @elapsed s = solve_xcts(m, mesh, p; mortar = true, horizon_bc = true, shift_bc = true,
-                            orbital_omega = Ω₀, linear = :ilu_gmres, globalization = :dogleg, init = :seed)
+                            orbital_omega = Ω₀, linear = :matrix_free, globalization = :dogleg, init = :seed)
 h = s.result.history
 @printf("coupled solve: converged=%s in %d Newton steps, ‖R‖ %.2e → %.2e   (%.0fs)\n",
         s.result.converged, s.result.iters, h[1], h[end], t)

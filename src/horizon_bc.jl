@@ -138,7 +138,7 @@ end
 # a MOTS of the background, not of the constructed solution (for a superposed binary the solved K
 # differs from the background K by O(1) on the excision, leaving a large residual expansion). The
 # proper Cook–Pfeiffer condition uses the SOLVED physical extrinsic curvature
-#     Kᵢⱼ = ψ⁻² lower(Ãⁱʲ, γ̃) + (K/3) γᵢⱼ ,   Ãⁱʲ = (ψ⁷/2Q)(L̃β)ⁱʲ ,   γᵢⱼ = ψ⁴ γ̃ᵢⱼ ,
+#     Kᵢⱼ = ψ⁻² lower(Ãⁱʲ, γ̃) + (K/3) γᵢⱼ ,   Ãⁱʲ = (ψ⁷/2Q)[(L̃β)ⁱʲ − ũⁱʲ] ,   γᵢⱼ = ψ⁴ γ̃ᵢⱼ ,
 # so the boundary kernel `addker(ψ;U) = A·ψ + B(U)·ψ⁻¹` has `B(U) = −¼σ√γ̃ⁿⁿ · h̃ⁱʲKᵢⱼ(ψ,β,∂β,Q)`
 # — nonlinear and coupled to β,ψ,Q. The A (H̃) term is unchanged (H̃ is a property of the fixed
 # conformal metric γ̃, i.e. background). Because J̃ needs ∂β it depends on the WHOLE element (not
@@ -162,6 +162,7 @@ struct HorizonSolvedQP
     Kmean  :: Float64                # background mean curvature K (free data)
     γ̃u     :: SMatrix{3, 3, Float64, 9}
     γ̃d     :: SMatrix{3, 3, Float64, 9}
+    ũu     :: SMatrix{3, 3, Float64, 9}  # ũ^{ij} of the free data (`conformal_time_derivative`)
 end
 
 """
@@ -190,7 +191,7 @@ function horizon_solved_cache(m::SpacetimeMetrics.AbstractMetric, dof::DofHandle
         Γ̃ = conformal_christoffel(m, x)
         Kmean = mean_curvature(m, x)
         (SVector{3, Float64}(x[1], x[2], x[3]), 0.25 * σ * sγ * H̃, -0.25 * σ * sγ,
-         h̃u, Γ̃, Float64(Kmean), γu, γd)
+         h̃u, Γ̃, Float64(Kmean), γu, γd, conformal_time_derivative(m, x))
     end
     base = boundary_quad_cache(dof, mesh, refel, qr, coef_fn; tags = tags)
     N = refel.p + 1
@@ -217,7 +218,7 @@ function horizon_solved_cache(m::SpacetimeMetrics.AbstractMetric, dof::DofHandle
         end
         elemgd = Int[dof.local2global[a, e] for a in 1:nl]
         push!(qps, HorizonSolvedQP(e, base.gdofs[q], base.Vf[q], elemgd, Bv, Wg, base.fac[q],
-                                   bundle[2], bundle[3], bundle[4], bundle[5], bundle[6], bundle[7], bundle[8]))
+                                   bundle[2], bundle[3], bundle[4], bundle[5], bundle[6], bundle[7], bundle[8], bundle[9]))
     end
     return qps
 end
@@ -244,7 +245,7 @@ end
 @inline function _horizon_addker(ψ::T, b1::T, b2::T, b3::T, dβ::SMatrix{3, 3, T}, Q::T,
                                  qp::HorizonSolvedQP) where {T}
     M = _Mcov(dβ, qp.Γ̃, b1, b2, b3)
-    Ãup = (ψ^7 / (2 * Q)) * _Lf(M, qp.γ̃u)
+    Ãup = (ψ^7 / (2 * Q)) * (_Lf(M, qp.γ̃u) - qp.ũu)
     γ = ψ^4 * qp.γ̃d
     Kij = ψ^(-2) * _lower(Ãup, qp.γ̃d) + (qp.Kmean / 3) * γ
     J̃ = qp.h̃u[1, 1] * Kij[1, 1] + qp.h̃u[2, 2] * Kij[2, 2] + qp.h̃u[3, 3] * Kij[3, 3] +

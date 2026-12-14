@@ -1,0 +1,21 @@
+# Automated mesh adaptation (examples/solve_xcts_adaptive.jl <mode>), single hole and close
+# binary, one after the other. Replaces `run.sh adaptive`, with its caps on Symmetry; the
+# laptop runs the single hole at the script's own caps (`--run single`).
+name = "adaptive"
+description = "XCTS automated mesh adaptation"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "1:00:00"
+blas_threads = 64
+vars = { XCTS_MAXP = "6", XCTS_MAXNDOFS = "150000", XCTS_MAXLEVELS = "8" }
+
+[site.local]
+threads = 4
+
+[[run]]
+label = "single"
+cmd = "examples/solve_xcts_adaptive.jl single"
+
+[[run]]
+label = "binary"
+cmd = "examples/solve_xcts_adaptive.jl binary"

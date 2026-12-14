@@ -1,0 +1,16 @@
+# One binary solve (examples/solve_binary_bh.jl <d> <p>): the modest default case, which
+# demonstrates the pipeline end to end. Replaces `run.sh binary`; for another separation or
+# degree, add a run (a changed spec needs a new `name`).
+name = "binary"
+description = "XCTS binary solve"
+
+[site.symmetry]                     # one AMD node, 64 cores
+time = "1:00:00"
+blas_threads = 64
+
+[site.local]
+threads = 4
+
+[[run]]
+label = "d3-p2"
+cmd = "examples/solve_binary_bh.jl 3.0 2"

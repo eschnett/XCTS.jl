@@ -22,7 +22,8 @@ using HexMeshes: make_one_hole_ball_mortar_mesh
     common = (; horizon_bc = false, shift_bc = false, tol = 1e-10, maxit = 40,
               globalization = :linesearch, linear = :ilu_gmres, verbose = false)
 
-    @testset "p-refinement + QoI self-test" begin
+    # Up to p = 5 over four levels: the driver's cheapest path is the h-refinement below.
+    @tier :gate @testset "p-refinement + QoI self-test" begin
         _progress("adaptive p-refine from coarse seed")
         res = solve_xcts_adaptive(m, build_mesh, knobs0, 2;
                 solve_opts = common, proxy_tol = 1e-4, sigma_p_threshold = 1.0,

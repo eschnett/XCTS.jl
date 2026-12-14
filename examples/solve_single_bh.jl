@@ -4,7 +4,7 @@
 # (R1 = r₊ = 2M), so the non-rotating solve recovers the analytic Kerr-Schild
 # background — spectral p-convergence of (ψ, βⁱ, Q) toward machine precision, far past
 # the ~2e-4 cap of the old unstructured-curved-tet discretization. Uses the direct LU
-# (`linear = :lu`) for this machine-precision validation; the binary uses ILU-GMRES.
+# (`linear = :lu`) for this machine-precision validation; the binary uses matrix-free Newton–Krylov.
 #
 # (The free data supports arbitrary mass and spin; a spinning hole additionally needs
 # the horizon angular velocity `spin_omega` in the no-shear shift to recover its

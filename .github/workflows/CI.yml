@@ -1,0 +1,157 @@
+name: CI
+
+# The two GitHub runs of TreeAMR's TESTING.md, whose rules XCTS follows (CODE.md, "Tests"):
+#
+# - quick: a pull request and a push to `main` run the quick tier on Linux, bounds checks
+#   forced, on the default budget of three cores (three processes of one thread), each job
+#   within ten minutes. Julia 1.11 is XCTS's floor (`[sources]` needs it; Erik keeps it,
+#   2026-12-13), and the latest release runs beside it. The floor's job does not force
+#   bounds checks: Julia 1.11 cannot use the precompiled images under `--check-bounds=yes`,
+#   so each test process compiled everything again, and the job ran out of its 15 minutes
+#   (2026-12-14, the first group alone 771 s against 131 s on the laptop). It checks the
+#   floor; the bounds are checked by the latest release's job, the gate and the schedule.
+# - scheduled: the gate tier, daily when `main` changed in the last day and every Monday
+#   regardless, for what changes without a push here (the registry, and the siblings taken
+#   from `main` by path): Linux at one and at four threads with bounds checks forced, and
+#   one macOS cell. No coverage cell: the repository has no coverage service.
+#
+# XCTS takes six sibling packages by relative path (`[sources]` in `Project.toml`:
+# `../HexCGSEM`, …), so each job clones each sibling's `main` beside the checkout under the
+# folder name that path uses; a sibling's unpushed commits are not seen here. Markdown
+# changes run nothing.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+    paths-ignore: ["**.md"]
+  schedule:
+    - cron: "50 3 * * *"
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Which run: quick (a pull request's), or scheduled (the gate tier)"
+        type: choice
+        options: [quick, scheduled]
+        default: quick
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick:
+    name: Quick - Julia ${{ matrix.version }}
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run == 'quick')
+    runs-on: ubuntu-latest
+    # One and a half times the budget of ten minutes (TESTING.md, "Budgets"): a job that
+    # needs more is over budget, and is brought back by moving tests to the gate tier.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "1.11"
+            check_bounds: auto
+          - version: "1"
+            check_bounds: "yes"
+    # Precompiled code for one fixed CPU, not the runner's own: GitHub's runners have
+    # different x86 CPUs, and a cache built for `native` on one is refused by another.
+    env:
+      JULIA_CPU_TARGET: "x86-64-v3"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the path siblings beside XCTS
+        run: |
+          cd ..
+          for r in AbstractSphericalHarmonics.jl:AbstractSphericalHarmonics.jl \
+                   ApparentHorizonFinder.jl:ApparentHorizonFinder HexCGSEM.jl:HexCGSEM \
+                   HexMeshes.jl:HexMeshes KorzynskiSpin.jl:KorzynskiSpin.jl \
+                   SpacetimeMetrics.jl:SpacetimeMetrics; do
+            git clone --depth 1 "https://github.com/eschnett/${r%%:*}" "${r##*:}"
+          done
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - name: Show the runner's CPU
+        run: lscpu | grep -E '^(Model name|Flags)' | cut -c1-200
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-cache;workflow=${{ github.workflow }};job=${{ github.job }};cpu=${{ env.JULIA_CPU_TARGET }}
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          check_bounds: ${{ matrix.check_bounds }}
+          coverage: false
+        env:
+          JULIA_NUM_THREADS: 1
+          XCTS_TEST_TIER: quick
+
+  # Whether the scheduled run has anything to test: on a Monday always, on other days only
+  # if `main` got a commit in the last day (25 hours, for the schedule's jitter).
+  changed:
+    name: Scheduled - anything new?
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run == 'scheduled')
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: |
+          if [ "${{ github.event_name }}" != schedule ] || [ "$(date -u +%u)" = 1 ] ||
+             [ -n "$(git log -1 --since='25 hours ago' --format=%h)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No commit on main in the last day, and it is not Monday: nothing to run."
+          fi
+
+  scheduled:
+    name: Scheduled - ${{ matrix.os }}, ${{ matrix.threads }} thread(s)
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            threads: 1
+            cpu: x86-64-v3
+          - os: ubuntu-latest
+            threads: 4
+            cpu: x86-64-v3
+          - os: macos-latest
+            threads: 1
+            cpu: apple-m1
+    env:
+      JULIA_CPU_TARGET: ${{ matrix.cpu }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the path siblings beside XCTS
+        run: |
+          cd ..
+          for r in AbstractSphericalHarmonics.jl:AbstractSphericalHarmonics.jl \
+                   ApparentHorizonFinder.jl:ApparentHorizonFinder HexCGSEM.jl:HexCGSEM \
+                   HexMeshes.jl:HexMeshes KorzynskiSpin.jl:KorzynskiSpin.jl \
+                   SpacetimeMetrics.jl:SpacetimeMetrics; do
+            git clone --depth 1 "https://github.com/eschnett/${r%%:*}" "${r##*:}"
+          done
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-cache;workflow=${{ github.workflow }};job=${{ github.job }};cpu=${{ env.JULIA_CPU_TARGET }}
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          check_bounds: 'yes'
+          coverage: false
+        env:
+          JULIA_NUM_THREADS: ${{ matrix.threads }}
+          XCTS_TEST_TIER: gate
+          # The runner's four vCPUs: at four threads that is one process.
+          TREE_TEST_CORES: 4

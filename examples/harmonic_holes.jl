@@ -20,11 +20,20 @@
 #   gmres_eta=0 (>0: inexact Newton, GMRES to the relative tolerance min(gmres_eta, ‖r‖))
 #   pseq= (e.g. 2,4,6: solve at each degree in turn, each from the last one's solution;
 #   the last is the run's p)  u0file= (start the sequence from a saved solution)
+#   v=0 (each hole's physical speed along the orbit: the hole at +x moves along +y, the one
+#   at −x along −y, so P_ADM ≈ 0 and J_ADM is along +z; one hole at the origin moves along
+#   +y) vr=0 (the pair only: each hole's speed toward the other, along ∓x)
+#
+# Momenta: each hole is boosted before it is placed (`boost(Harmonic(mass, 0), −velocity)`,
+# the same as `SuperposedKerrSchild`'s `velocity`), so the free data carry P_A ≈ γ·mass·v_A.
+# The frame is inertial (β → 0 at i⁰): an orbit is carried by these velocities, and which
+# speed is quasi-circular (Newtonian: v = ½√(2·mass/d)) is the caller's choice.
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
 using HexCGSEM: ReferenceElement, DofHandler
 using StaticArrays: SVector
+using LinearAlgebra: cross
 using Printf, Serialization
 
 const OPT = Dict(split(a, "="; limit = 2) |> (kv -> kv[1] => kv[2]) for a in ARGS)
@@ -38,6 +47,7 @@ M_i  = parse(Int, opt("M_i", "2"));       M_s = parse(Int, opt("M_s", "4"))
 L    = parse(Float64, opt("L", "0.25"));  A = parse(Float64, opt("A", "0.5"))
 tol  = parse(Float64, opt("tol", "1e-10")); grtol = parse(Float64, opt("gmres_rtol", "1e-12"))
 maxit = parse(Int, opt("maxit", "30"));  dohor = opt("horizon", "1") == "1"
+vt   = parse(Float64, opt("v", "0"));      vr  = parse(Float64, opt("vr", "0"))
 save = opt("save", "");                  sizeonly = opt("sizeonly", "0") == "1"
 verbose = opt("verbose", "0") == "1"
 lapsemode = Symbol(opt("lapse", "solved"))
@@ -46,10 +56,17 @@ ilu_tau = parse(Float64, opt("ilu_tau", "0.01")); lor_full = opt("lor_full", "0"
 gmres_eta = parse(Float64, opt("gmres_eta", "0"))
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
-# The low-level constructor takes each component already in place: `centers` are the
-# attenuations' centres only.
-place(c) = iszero(c) ? Harmonic(Mass, 0.0) : translate(Harmonic(Mass, 0.0), SVector(0.0, c[1], c[2], c[3]))
-m = SuperposedKerrSchildSpEC(SuperposedKerrSchild([place(c) for c in centers],
+d == 0 && vr != 0 && error("vr: a radial velocity needs a pair (d > 0)")
+velocities = d == 0 ? [SVector(0.0, vt, 0)] : [SVector(-vr, vt, 0), SVector(vr, -vt, 0)]
+# The low-level constructor takes each component already in place, and moving: `centers` are
+# the attenuations' centres only. `boost` boosts the frame, so a hole moving at `vel` is
+# boosted by `−vel`.
+function place(c, vel)
+    h = Harmonic(Mass, 0.0)
+    any(!iszero, vel) && (h = boost(h, -vel))
+    return iszero(c) ? h : translate(h, SVector(0.0, c[1], c[2], c[3]))
+end
+m = SuperposedKerrSchildSpEC(SuperposedKerrSchild([place(c, v) for (c, v) in zip(centers, velocities)],
                                                   centers, [ell for _ in centers]))
 mesh = d == 0 ?
     make_one_hole_ball_mortar_mesh(Float64, R1, Inf, Mt; L, A, M_f, M_h, M_i, M_s,
@@ -57,8 +74,8 @@ mesh = d == 0 ?
     make_two_hole_ball_mortar_mesh(Float64, R1, Inf, d, Mt; M_f, M_h, M_i, M_s,
                                    inner_bc = :dirichlet, outer_bc = :dirichlet)
 refel = ReferenceElement(Float64, p)
-@printf("harmonic holes: %d at d=%g, mass %.3f each, ℓ=%g, R1=%.4f, lapse %s | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
-        length(centers), d, Mass, ell, R1, lapsemode, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
+@printf("harmonic holes: %d at d=%g, mass %.3f each, v=%g vr=%g, ℓ=%g, R1=%.4f, lapse %s | p=%d M=%d M_h=%d M_f=%d M_i=%d M_s=%d | Ne=%d (≈%d DOFs/field) threads=%d\n",
+        length(centers), d, Mass, vt, vr, ell, R1, lapsemode, p, Mt, M_h, M_f, M_i, M_s, mesh.Ne, mesh.Ne * p^3,
         Threads.nthreads())
 flush(stdout)
 sizeonly && exit(0)
@@ -98,7 +115,7 @@ flush(stdout)
 
 if !isempty(save)
     t = @elapsed serialize(save, (; m, mesh, p, U = s.U, dof = s.dof, opts = copy(OPT),
-                                  centers, Mass, R1, ell, d))
+                                  centers, velocities, Mass, R1, ell, d))
     @printf("  saved %s (%.1f GB, %.0fs)\n", save, filesize(save) / 2^30, t)
     flush(stdout)
 end
@@ -113,12 +130,19 @@ end
 flush(stdout)
 t = @elapsed adm = adm_quantities(m, s.U, s.dof, mesh, refel)
 @printf("  M_ADM = %.12f  (bare masses: %.3f; %.0fs)\n", adm.M_ADM, length(centers) * Mass, t)
+# The free data's momenta, for comparison: P_A = γ_A·mass·v_A, J = Σ_A c_A × P_A.
+Pfree = [Mass * v / sqrt(1 - sum(abs2, v)) for v in velocities]
+Jfree = sum(cross(c, P) for (c, P) in zip(centers, Pfree))
+@printf("  P_ADM = (%+.6e, %+.6e, %+.6e)  (free data Σ P_A: %+.3e, %+.3e, %+.3e)\n",
+        adm.P_ADM..., sum(Pfree)...)
+@printf("  J_ADM = (%+.6e, %+.6e, %+.6e)  (free data Σ c_A × P_A: %+.3e, %+.3e, %+.3e)\n",
+        adm.J_ADM..., Jfree...)
 if dohor
     for (k, c) in enumerate(centers)
         t = @elapsed q = horizon_quantities(m, s.U, s.dof, mesh, refel; origin = c, lmax = 12,
                                             r_guess = 1.1Mass, maxiters = 400)
-        @printf("  hole %d at x=%+.2f: success=%s  M_irr = %.12f  (bare %.3f; %.0fs)\n",
-                k, c[1], q.success, q.irreducible_mass, Mass, t)
+        @printf("  hole %d at x=%+.2f: success=%s  M_irr = %.12f  (bare %.3f)  J = %.3e  (%.0fs)\n",
+                k, c[1], q.success, q.irreducible_mass, Mass, q.spin, t)
     end
 end
 @printf("done: maxrss=%.1fGB\n", Sys.maxrss() / 2^30)

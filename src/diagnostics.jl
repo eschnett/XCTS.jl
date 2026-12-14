@@ -136,7 +136,7 @@ end
 # data `U` (field-major [ψ; β¹; β²; β³; Q]) these are reconstructed from the
 # FE-evaluated solved fields and the analytic free data: γ_ij = ψ⁴ γ̃_ij,
 # ∂_k γ_ij = 4ψ³(∂_kψ)γ̃_ij + ψ⁴ ∂_kγ̃_ij, and K_ij = ψ⁻² lower(Ã)_ij + (K/3)γ_ij with
-# Ã^{ij} = (ψ⁷/2Q)(L̃β)^{ij} — the SAME operators the coupled solve uses (`_Mcov`,
+# Ã^{ij} = (ψ⁷/2Q)[(L̃β)^{ij} − ũ^{ij}] — the SAME operators the coupled solve uses (`_Mcov`,
 # `_Lf`, `_lower`). ψ, ∇ψ, β, ∂β, Q come from `tensor_interp_grad` at the located
 # element/reference point; the conformal free data (γ̃, Γ̃, K, ∂γ̃) from the background.
 # Points outside the (excised) domain fall back to the background — benign for a
@@ -191,7 +191,7 @@ function solved_spacetime(m::SpacetimeMetrics.AbstractMetric, U::AbstractVector,
     γ = ψ^4 * γ̃d
     ∂γ = SArray{Tuple{3, 3, 3}}(4 * ψ^3 * ∇ψ[k] * γ̃d[i, j] + ψ^4 * ∂γ̃[i + 3 * (j - 1), k]
                                 for i in 1:3, j in 1:3, k in 1:3)
-    Ãup = (ψ^7 / (2 * Q)) * _Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u)
+    Ãup = (ψ^7 / (2 * Q)) * (_Lf(_Mcov(dβ, Γ̃, b1, b2, b3), γ̃u) - conformal_time_derivative(m, x))
     Kij = ψ^(-2) * _lower(Ãup, γ̃d) + (K / 3) * γ
     α = Q / ψ
     dα = SVector{3, Float64}((∇Q[k] - α * ∇ψ[k]) / ψ for k in 1:3)
