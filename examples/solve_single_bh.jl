@@ -7,8 +7,9 @@
 # (`linear = :lu`) for this machine-precision validation; the binary uses matrix-free Newton–Krylov.
 #
 # (The free data supports arbitrary mass and spin; a spinning hole additionally needs
-# the horizon angular velocity `spin_omega` in the no-shear shift to recover its
-# background. This demo uses the non-spinning Schwarzschild case for the clean check.)
+# its horizon angular velocity in the no-shear shift, `horizon_omega = [kerr_horizon_omega(M, a)]`,
+# and then comes close to its background, not onto it: its Kerr-Schild horizon is not a round
+# sphere. This demo uses the non-spinning Schwarzschild case for the clean check.)
 #
 # Run (threaded recommended): JULIA_NUM_THREADS=8 julia --project=. examples/solve_single_bh.jl
 

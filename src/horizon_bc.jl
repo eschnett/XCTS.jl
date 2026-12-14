@@ -66,19 +66,77 @@ function _horizon_coef(m::SpacetimeMetrics.AbstractMetric, x, n̂, c)
     return (A, B)
 end
 
-# Excision-sphere centres: the hole centres for SuperposedKerrSchild, else origin.
+# Excision-sphere centres: the hole centres for SuperposedKerrSchild (also inside the
+# SpEC and conformal-slice wrappers), else origin.
 _default_centers(m::SuperposedKerrSchild) = m.centers
+_default_centers(m::SuperposedKerrSchildSpEC) = _default_centers(m.base)
+_default_centers(m::ConformalSlice) = _default_centers(m.inner)
 _default_centers(::SpacetimeMetrics.AbstractMetric) = [SVector(0.0, 0.0, 0.0)]
 
-@inline function _nearest_center(x, centers)
-    best = centers[1]
-    bd = sum(abs2, SVector(x[1] - best[1], x[2] - best[2], x[3] - best[3]))
+# Index of the centre nearest to `x` (the hole whose excision sphere `x` lies on).
+@inline function _nearest_index(x, centers)
+    best = 1
+    bd = sum(abs2, SVector(x[1] - centers[1][1], x[2] - centers[1][2], x[3] - centers[1][3]))
     for k in 2:length(centers)
         c = centers[k]
         d = sum(abs2, SVector(x[1] - c[1], x[2] - c[2], x[3] - c[3]))
-        d < bd && (bd = d; best = c)
+        d < bd && (bd = d; best = k)
     end
     return best
+end
+@inline _nearest_center(x, centers) = centers[_nearest_index(x, centers)]
+
+"""
+    kerr_horizon_omega(M, spin) → SVector{3, Float64}
+
+The angular velocity Ω⃗_H = Ω_H â of the horizon of a Kerr hole of mass `M` and spin `spin`:
+a scalar Kerr parameter along +ẑ, or a 3-vector a⃗ (as in [`SuperposedKerrSchild`](@ref)).
+Ω_H = |a⃗| / (r₊² + a²) with r₊ = M + √(M² − a²), so Ω⃗_H = a⃗ / (r₊² + a²).
+
+Pass one per hole to `solve_xcts(…; horizon_omega = […])`. For a hole at rest this is the
+rotation of the Kerr-Schild horizon: there β = α s − Ω⃗_H × (x − c).
+"""
+function kerr_horizon_omega(M::Real, spin)
+    a⃗ = spin isa Real ? SVector(0.0, 0.0, Float64(spin)) : SVector{3, Float64}(spin[1], spin[2], spin[3])
+    a2 = dot(a⃗, a⃗)
+    M = Float64(M)
+    a2 < M^2 || throw(ArgumentError("kerr_horizon_omega: need |a| < M, got |a| = $(sqrt(a2)), M = $M"))
+    rp = M + sqrt(M^2 - a2)
+    return a⃗ / (rp^2 + a2)
+end
+
+# The horizon angular velocity of each hole, in the order of the centres: either
+# `horizon_omega` (one 3-vector per hole) or the older single `spin_omega` about `spin_axis`
+# for every hole. `spin_omega` has the opposite sense: v∥ = Ω_spin (â × r) = −(Ω⃗ × r) with
+# Ω⃗ = −Ω_spin â.
+function _horizon_omegas(horizon_omega, spin_omega, spin_axis, n::Integer)
+    if horizon_omega !== nothing
+        spin_omega == 0 ||
+            throw(ArgumentError("solve_xcts: pass `horizon_omega` or `spin_omega`, not both"))
+        length(horizon_omega) == n ||
+            throw(ArgumentError("solve_xcts: `horizon_omega` needs one angular velocity per hole " *
+                                "($n), got $(length(horizon_omega))"))
+        return [SVector{3, Float64}(Ω[1], Ω[2], Ω[3]) for Ω in horizon_omega]
+    end
+    â = SVector{3, Float64}(spin_axis[1], spin_axis[2], spin_axis[3])
+    â = â / sqrt(dot(â, â))
+    return fill(-Float64(spin_omega) * â, n)
+end
+
+# The no-shear shift BC data at the excision nodes `gs`: the conformal unit normal s̃ and the
+# tangential velocity v∥ = −Ω⃗ₐ × (x − cₐ) of the hole a whose centre is nearest.
+function _shift_bc_data(m::SpacetimeMetrics.AbstractMetric, coords, gs, centers, Ωs)
+    shift_s = SVector{3, Float64}[]
+    shift_vtan = SVector{3, Float64}[]
+    for g in gs
+        k = _nearest_index(coords[g], centers)
+        c = centers[k]
+        r = SVector{3, Float64}(coords[g][1] - c[1], coords[g][2] - c[2], coords[g][3] - c[3])
+        Ω = Ωs[k]
+        push!(shift_s, _conformal_unit_normal(m, coords[g], c))
+        push!(shift_vtan, -SVector(Ω[2] * r[3] - Ω[3] * r[2], Ω[3] * r[1] - Ω[1] * r[3], Ω[1] * r[2] - Ω[2] * r[1]))
+    end
+    return shift_s, shift_vtan
 end
 
 """

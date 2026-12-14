@@ -4,7 +4,9 @@
 #   (b) the coupled horizon-fitted solve recovers the background spectrally for the
 #       ψ Robin BC and the no-shear shift BC (β⊥ = α + v∥), including the
 #       orbital-corotation regression (Ω₀ = 0 is inert);
-#   (c) the full BC set composes with the non-conforming mortar reduction.
+#   (c) the full BC set composes with the non-conforming mortar reduction;
+#   (d) per-hole horizon angular velocities: Kerr's sign and value, each excision node
+#       on its own hole, and a spinning hole solved with Kerr's Ω⃗_H.
 # Single-BH validation uses the direct LU (`linear = :lu`, machine precision).
 
 using Test
@@ -12,6 +14,7 @@ using XCTS
 using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh, is_conforming
 using HexCGSEM: ReferenceElement
 using StaticArrays: SVector
+using LinearAlgebra: cross, dot
 
 @testset "apparent-horizon Robin BC closure on ψ" begin
     # Schwarzschild Kerr–Schild, M = 1: apparent horizon at r = 2M = 2. The residual
@@ -103,4 +106,61 @@ end
     @test s2.result.iters ≤ 8 && s3.result.iters ≤ 8
     @test s3.relβ < s2.relβ / 2 && s3.relQ < s2.relQ / 2   # spectral (relψ already at its ~1e-6 floor by p=2)
     @test s3.relψ < 1e-4
+end
+
+@testset "per-hole horizon angular velocities" begin
+    # Kerr's sign: on the equator of a spinning Kerr-Schild horizon (the spheroid
+    # (x²+y²)/(r₊²+a²) + z²/r₊² = 1), β = αs − Ω⃗_H × x.
+    M, a = 1.0, 0.5
+    rp = M + sqrt(M^2 - a^2)
+    m = SuperposedKerrSchild([(mass = M, spin = a)])
+    Ω = kerr_horizon_omega(M, a)
+    @test Ω ≈ SVector(0.0, 0.0, a / (rp^2 + a^2))
+    @test kerr_horizon_omega(M, (0.0, a, 0.0)) ≈ SVector(0.0, a / (rp^2 + a^2), 0.0)
+    for x in (SVector(sqrt(rp^2 + a^2), 0.0, 0.0), SVector(0.0, -sqrt(rp^2 + a^2), 0.0))
+        dF = SVector(2x[1] / (rp^2 + a^2), 2x[2] / (rp^2 + a^2), 2x[3] / rp^2)
+        γu = inv(spatial_metric(m, x))
+        s = γu * dF / sqrt(dot(dF, γu * dF))
+        @test shift(m, x) - lapse(m, x) * s ≈ -cross(Ω, x) atol = 1e-14
+    end
+    @test_throws ArgumentError kerr_horizon_omega(1.0, 1.0)
+
+    # Two holes, SpEC free data: the excision centres are the hole positions (not the
+    # origin), each node takes its own hole's Ω⃗, and the older `spin_omega` keeps its sense.
+    holes = [(mass = 0.5, position = (3.0, 0.0, 0.0), width = 6.0),
+             (mass = 0.5, position = (-3.0, 0.0, 0.0), width = 6.0)]
+    for mh in (SuperposedKerrSchild(holes), SuperposedKerrSchildSpEC(holes))
+        @test XCTS._default_centers(mh) == [SVector(3.0, 0.0, 0.0), SVector(-3.0, 0.0, 0.0)]
+    end
+    mh = SuperposedKerrSchildSpEC(holes)
+    cs = XCTS._default_centers(mh)
+    coords = [SVector(4.0, 0.0, 0.0), SVector(3.0, 1.0, 0.0), SVector(-3.0, 0.0, 1.0), SVector(-2.0, 0.0, 0.0)]
+    Ωs = XCTS._horizon_omegas([(0.0, 0.0, 0.1), (0.2, 0.0, 0.0)], 0.0, (0.0, 0.0, 1.0), 2)
+    ss, vs = XCTS._shift_bc_data(mh, coords, 1:4, cs, Ωs)
+    for (x, v, s) in zip(coords, vs, ss)
+        k = x[1] > 0 ? 1 : 2
+        @test v ≈ -cross(Ωs[k], x - cs[k])
+        @test dot(s, x - cs[k]) > 0                     # normal points away from its own hole
+    end
+    @test XCTS._horizon_omegas(nothing, 0.1, (0.0, 0.0, 2.0), 2) == fill(SVector(0.0, 0.0, -0.1), 2)
+    @test_throws ArgumentError XCTS._horizon_omegas([(0.0, 0.0, 0.1)], 0.0, (0.0, 0.0, 1.0), 2)
+    @test_throws ArgumentError XCTS._horizon_omegas([(0.0, 0.0, 0.1)], 0.1, (0.0, 0.0, 1.0), 1)
+end
+
+@tier :gate @testset "spinning hole with Kerr's horizon angular velocity" begin
+    # A spinning hole (spin axis tilted off ẑ) on a round excision at r₊: Kerr's Ω⃗_H brings
+    # the shift several times closer to the background than a non-rotating horizon, and the
+    # opposite sense is worse still. (Not onto it: the Kerr-Schild horizon is a spheroid.)
+    M, a = 1.0, 0.3
+    rp = M + sqrt(M^2 - a^2)
+    â = SVector(1.0, 1.0, 0.0) / sqrt(2.0)
+    m = SuperposedKerrSchild([(mass = M, spin = a * â)])
+    Ω = kerr_horizon_omega(M, a * â)
+    solve(om) = solve_xcts(m, make_shell_mesh(Float64, rp, Inf, 2; M_r = 2, inner_bc = :dirichlet), 3;
+                           horizon_bc = true, shift_bc = true, lapse_bc = :dirichlet, horizon_omega = [om],
+                           init = :seed, linear = :lu)
+    sΩ, s0, sm = solve(Ω), solve(0 * Ω), solve(-Ω)
+    @test sΩ.result.converged && s0.result.converged && sm.result.converged
+    @test sΩ.relβ < s0.relβ / 3 < sm.relβ / 3
+    @test sΩ.relβ < 3e-3 && sΩ.relψ < 1e-4
 end
