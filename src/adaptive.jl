@@ -76,7 +76,7 @@ cap (`max_levels`, `max_p`) is hit.
 
 Keywords:
   * `solve_opts::NamedTuple` — splatted into `solve_xcts` (e.g. `horizon_bc`, `shift_bc`,
-    `horizon_centers`, `spin_omega`, `tol`, `maxit`, `globalization`, `linear`); `mortar`,
+    `horizon_centers`, `horizon_omega`, `tol`, `maxit`, `globalization`, `linear`); `mortar`,
     `C`, `indep`, `u0`, `init` are managed by the loop.
   * `mortar::Bool = true` — build/pass mortar constraints each level.
   * `proxy_tol = 1e-3`, `sigma_p_threshold = 1.0`, `max_levels = 6`, `max_p = 8`.

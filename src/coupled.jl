@@ -602,21 +602,30 @@ background (finite-domain validation). Returns `(; U, result, relψ, relβ, relQ
 dof, tq)` with per-field mass-weighted relative L² errors versus the background.
 
 With `horizon_bc = true` the excision faces carry the Cook–Pfeiffer θ = 0
-apparent-horizon Robin condition on ψ instead of Dirichlet (β and Q stay Dirichlet
-to the background); the excision sphere should be horizon-fitted. The boundary
-geometry/`K` is the background's (consistent here: β,Q are pinned to it at the face),
-so the ψ-block boundary reaction adds cleanly to the assembled Jacobian.
-`horizon_centers` overrides the excision-sphere centres.
+apparent-horizon Robin condition on ψ instead of Dirichlet, with the extrinsic curvature
+of the solved fields, so that at convergence the excision is a MOTS of the solution; the
+excision sphere should be horizon-fitted. The excision-sphere centres are the hole
+centres of the free data (`horizon_centers` overrides them); each excision node belongs
+to the nearest centre.
+
+`lapse_bc` sets the lapse Q = αψ at the excision when `horizon_bc = true`: `:neumann` (the
+default) leaves Q free, so that the natural zero-flux condition ∂_s(αψ) = 0 holds;
+`:dirichlet` pins Q to the background (exact for a single hole). Without `horizon_bc`, Q
+is Dirichlet to the background.
 
 With `shift_bc = true` the excision β carries the no-shear (Killing-horizon) condition
 β^i = (Q/ψ³) s̃^i + v∥^i, imposed by replacing the β rows of the residual/Jacobian with
 that (ψ,Q)-coupled constraint. The normal part (β⊥ = α) the Kerr-Schild horizon
 satisfies exactly, so a horizon-fitted non-rotating solve recovers the background. The
-shear-free tangential velocity is v∥ = Ω_spin (â × (x−c)) [intrinsic spin, `spin_omega`
-about `spin_axis`, per hole centre c] + Ω₀ (n̂₀ × (x−COM)) [orbital corotation,
-`orbital_omega` about `orbital_axis`, COM = `orbital_center` or the hole centroid].
-Both terms are field-independent ⇒ they enter only the residual. The lapse Q = αψ
-stays Dirichlet to the background at the excision (the gauge choice).
+shear-free tangential part is the rigid rotation v∥ = −Ω⃗ₐ × (x − cₐ) of hole a about its
+centre cₐ, field-independent, so it enters only the residual. The horizon angular
+velocities come from `horizon_omega`, one 3-vector per hole in the order of the centres;
+[`kerr_horizon_omega`](@ref)`(M, a⃗)` gives Kerr's, the right value for a spinning hole at
+rest (on a round excision sphere, which a spinning Kerr-Schild horizon is not, the solve
+then comes close to the background, not onto it). The older `spin_omega` about `spin_axis` sets
+Ω⃗ = −Ω_spin â for every hole (note the sign); pass one or the other. `orbital_omega` is
+ignored: the frame is asymptotically inertial (β → 0 at i⁰), and orbital motion goes into
+per-hole velocities of the free data.
 
 `lapse` chooses the system. `:solved` (the default) is the EXTENDED system: Q is solved
 from the lapse equation with ∂_t K = 0. `:fixed` is STANDARD XCTS: the densitized lapse
@@ -643,7 +652,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
                     horizon_bc::Bool = false, shift_bc::Bool = false, horizon_centers = nothing,
                     lapse_bc::Symbol = :neumann, lapse::Symbol = :solved,
-                    spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
+                    horizon_omega = nothing, spin_omega::Real = 0.0, spin_axis = SVector(0.0, 0.0, 1.0),
                     orbital_omega::Real = 0.0, orbital_axis = SVector(0.0, 0.0, 1.0),
                     orbital_center = nothing,
                     compactified::Bool = true, tol::Real = 1.0e-10, maxit::Integer = 50,
@@ -658,7 +667,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     orbital_omega != 0 && @warn "solve_xcts: `orbital_omega` is deprecated and IGNORED. The " *
         "compactified-i⁰ domain uses the asymptotically-inertial frame (β→0 at i⁰), in which a " *
         "global corotation (SpEC's β→Ω₀×r) is not representable. Supply orbital motion via per-hole " *
-        "boost velocities instead; use `spin_omega` for intrinsic horizon spin." maxlog=1
+        "boost velocities instead; use `horizon_omega` for intrinsic horizon spin." maxlog=1
     lapse in (:solved, :fixed) ||
         throw(ArgumentError("lapse must be :solved (extended XCTS) or :fixed (standard XCTS, " *
                             "the densitized lapse from the background), got :$lapse"))
@@ -710,10 +719,13 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     # No-shear (Killing-horizon) shift BC: replace the inner β Dirichlet with the
     # Cook–Pfeiffer condition β^i = (Q/ψ³) s̃^i + v∥^i — normal part β⊥ = α = Q/ψ
     # (s̃ = background conformal unit normal); shear-free tangential part
-    #   v∥ = Ω_spin (â × (x−c))   [intrinsic horizon spin, about each hole centre c]
-    # a rigid rotation of the round excision sphere (conformal Killing ⇒ no shear). The
+    #   v∥ = −Ω⃗ₐ × (x−cₐ)   [intrinsic horizon spin of hole a, about its centre cₐ]
+    # a rigid rotation of the round excision sphere (conformal Killing ⇒ no shear), with the
+    # horizon angular velocity Ω⃗ₐ of each hole from `horizon_omega` (or −Ω_spin â for all holes
+    # from the older `spin_omega`/`spin_axis`). The sign is Kerr's: a Kerr-Schild hole with spin
+    # a⃗ has β = αs − Ω⃗_H × (x−c) on its horizon, Ω⃗_H = `kerr_horizon_omega(M, a⃗)`. The
     # Kerr-Schild horizon satisfies β⊥ = α exactly (at r=2M), so a horizon-fitted non-rotating
-    # (Ω_spin=0) solve recovers the background. v∥ is field-independent, so the constraint enters
+    # (Ω⃗=0) solve recovers the background. v∥ is field-independent, so the constraint enters
     # only the residual (the Jacobian rows are the (ψ,Q)-coupled ∂/∂β,∂/∂Q,∂/∂ψ of β^i−(Q/ψ³)s̃^i;
     # v∥ drops out).
     #
@@ -722,7 +734,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     # rotation (SpEC's β→Ω₀×r at a finite outer boundary, Cook–Pfeiffer Eq. 16b) is not
     # representable. Orbital motion is instead supplied through per-hole boost velocities (the
     # holes carry physical momentum in the inertial frame). `orbital_omega` is deprecated/ignored
-    # (see the warning in the signature). `spin_omega` is kept: intrinsic horizon spin is
+    # (see the warning in the signature). Horizon spin is kept: intrinsic horizon spin is
     # consistent in the inertial frame (the horizon generators rotate relative to infinity).
     shift_g = Int[]
     shift_s = SVector{3, Float64}[]
@@ -730,17 +742,11 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
     if shift_bc
         cs = horizon_centers === nothing ? _default_centers(m) :
              [SVector{3, Float64}(c) for c in horizon_centers]
-        â = SVector{3, Float64}(spin_axis); â = â / sqrt(dot(â, â))            # unit spin axis
-        Ωs = Float64(spin_omega)
-        for g in boundary_dofs(dof, mesh; tags = inner_tags)
-            c = _nearest_center(coords[g], cs)
-            x = SVector{3, Float64}(coords[g][1], coords[g][2], coords[g][3])
-            rs = x - c                              # about the hole centre (spin)
-            ξs = SVector(â[2] * rs[3] - â[3] * rs[2], â[3] * rs[1] - â[1] * rs[3], â[1] * rs[2] - â[2] * rs[1])
-            push!(shift_g, g)
-            push!(shift_s, _conformal_unit_normal(m, coords[g], c))
-            push!(shift_vtan, Ωs * ξs)
-        end
+        Ωs = _horizon_omegas(horizon_omega, spin_omega, spin_axis, length(cs))
+        append!(shift_g, boundary_dofs(dof, mesh; tags = inner_tags))
+        ss, vs = _shift_bc_data(m, coords, shift_g, cs, Ωs)
+        append!(shift_s, ss)                    # append, not rebind: closures below capture these
+        append!(shift_vtan, vs)
     end
 
     dir = Dict{Int, Float64}()

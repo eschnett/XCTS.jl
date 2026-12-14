@@ -127,9 +127,21 @@ earlier unstructured one ([HISTORY.md](HISTORY.md#origin)).
     **solved** extrinsic curvature (J̃ = h̃ⁱʲKᵢⱼ from Ã = (ψ⁷/2Q)L̃β), so the excision is a
     MOTS of the *solution* — nonlinear and coupled to β,ψ,Q (`horizon_bc`).
   - shift: the no-shear condition βⁱ = α s̃ⁱ + β∥ⁱ, with normal part β⊥ = α
-    (Killing/isolated horizon at rest) and tangential part β∥ = Ω_spin (â × (x − c))
-    [intrinsic spin] — a conformal-Killing (shear-free) rotation of the round excision
-    sphere (`shift_bc`). No orbital-corotation term (see the outer/frame note below).
+    (Killing/isolated horizon at rest) and tangential part β∥ = −Ω⃗ₐ × (x − cₐ)
+    [intrinsic spin of hole a] — a conformal-Killing (shear-free) rotation of the round
+    excision sphere (`shift_bc`). Each hole has its own horizon angular velocity Ω⃗ₐ
+    (`horizon_omega`, one 3-vector per hole); the sign is Kerr's, and
+    `kerr_horizon_omega(M, a⃗)` gives a Kerr hole's Ω⃗_H = a⃗/(r₊² + a²). A spinning hole at
+    rest on a round excision at r₊ with Kerr's Ω⃗_H comes several times closer to its
+    background than with Ω⃗ = 0 (relβ 1.8e-3 vs 1.0e-2 at p = 3, a = 0.3), not onto it: its
+    Kerr-Schild horizon is a spheroid. The older `spin_omega` about `spin_axis` sets
+    Ω⃗ = −Ω_spin â for all holes. No orbital-corotation term (see the outer/frame note
+    below). **(open)** Which Ω⃗ₐ belongs to a *moving* spinning hole, and whether the
+    tangential part needs the hole's velocity, is not worked out; the boosted-hole runs so
+    far use a Dirichlet inner boundary.
+  - Each excision node belongs to the nearest hole centre: the free data's hole positions
+    (also through the `SuperposedKerrSchildSpEC` and `ConformalSlice` wrappers), or
+    `horizon_centers`.
   - lapse: **Neumann ∂_s(αψ) = 0** (CP Eq. 59; `lapse_bc = :neumann`, the default), so the
     lapse responds to the companion; `:dirichlet` (pin to background) is also available.
 - **Outer (i⁰):** Dirichlet ψ = 1, βⁱ = 0, Q = 1 — the asymptotically-INERTIAL frame.
@@ -167,19 +179,21 @@ metrics may belong in those packages rather than here.
 
 The suite covers the single-BH machine-precision solves, the isolated-horizon BCs (on
 conforming and mortar meshes), the matrix-free path against the assembled one, the
-independent constraint / ADM diagnostics, the adaptive driver, `ũ` for a boosted hole, and
-the binary setup and solve. It follows TreeAMR's
+independent constraint / ADM diagnostics, the adaptive driver, `ũ` for a boosted hole,
+per-hole horizon spins, and the binary setup and solve. It follows TreeAMR's
 [TESTING.md](https://github.com/eschnett/TreeAMR.jl/blob/main/TESTING.md): three nested
 tiers chosen by `XCTS_TEST_TIER`, with TreeAMR's runner (`test/shared/TreeTests.jl`, a copy,
 since XCTS does not depend on TreeAMR and keeps Julia 1.11). The test files and their
 weights are in `test/test_groups.jl`; every file runs on its own.
 
 - **quick** keeps every claim at its cheapest instantiation: the conforming-shell solves
-  and BCs, one mortar solve (matrix-free, fixed lapse), the h-refinement path of the
+  and BCs, Kerr's horizon angular velocity and the per-hole shift-BC data (no solve), one
+  mortar solve (matrix-free, fixed lapse), the h-refinement path of the
   adaptive driver, the solved-data diagnostics, the constraints on the conforming single
   hole, and the binary setup.
-- **gate** adds the instantiations that cost most: the Neumann-lapse solve and the
-  isolated-horizon BCs on a mortar mesh (`horizon_bc_tests`), the adaptive p-refinement to
+- **gate** adds the instantiations that cost most: the Neumann-lapse solve, the
+  isolated-horizon BCs on a mortar mesh and a spinning hole with Kerr's Ω⃗_H
+  (`horizon_bc_tests`), the adaptive p-refinement to
   `p = 5` (`adaptive_tests`), the mortar domain norms (`constraints_tests`), and the
   matrix-free solves on a mortar mesh without BCs and with the Robin and shift BCs
   (`matfree_tests`).

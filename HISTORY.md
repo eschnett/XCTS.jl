@@ -11,6 +11,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Repository](#repository)
 - [Momenta](#momenta)
 - [Test tiers](#test-tiers)
+- [Per-hole horizon spins](#per-hole-horizon-spins)
 
 ## Origin
 
@@ -73,3 +74,23 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
   `*_tests.jl`, `XCTS_TEST_TIER` replaced `XCTS_RUN_BINARY` (the binary solve is the full
   tier), seven testsets moved to the gate tier, and `jobs/test.toml` became `jobs/gate.toml`
   and `jobs/full.toml`.
+
+## Per-hole horizon spins
+
+2026-12-13:
+
+- The no-shear shift BC took one `spin_omega` about one `spin_axis` for all holes, set by
+  hand, with the sign opposite to Kerr's (a Kerr-Schild hole with spin a⃗ has
+  β = αs − Ω⃗_H × (x − c) on its horizon). Added `horizon_omega`, one angular velocity per
+  hole in Kerr's sense, and `kerr_horizon_omega(M, a⃗)`. `spin_omega` keeps its old meaning.
+  Rejected: flipping the sign of `spin_omega` silently, and reading the spins out of the free
+  data (its components are composed boosted, rotated, translated metrics; the masses and
+  spins are not kept).
+- Fixed: the excision centres defaulted to the origin for `SuperposedKerrSchildSpEC` and
+  `ConformalSlice` free data, since `_default_centers` had methods only for
+  `SuperposedKerrSchild`. Every binary solve with SpEC free data and the horizon BCs that
+  did not pass `horizon_centers` — `examples/solve_binary_bh.jl`,
+  `examples/continuation_separation.jl`, the full-tier binary test — used the origin as the
+  centre of both excision spheres: the θ = 0 condition and the no-shear shift took the
+  normal radial from the origin, not from the hole. `examples/solve_xcts_adaptive.jl` passes
+  `horizon_centers` and was not affected. Results of those runs before this fix are suspect.
