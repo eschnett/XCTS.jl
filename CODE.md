@@ -15,6 +15,7 @@ The current design of the package and the reasons for it. For users, see
   - [Free data ("background") and ansatz](#free-data-background-and-ansatz)
   - [Initial guess (Newton)](#initial-guess-newton)
   - [Boundary conditions](#boundary-conditions)
+  - [Mesh adaptation](#mesh-adaptation)
 - [Solution files](#solution-files)
 - [Code structure](#code-structure)
 - [Tests](#tests)
@@ -296,6 +297,32 @@ single holes reach `tol`; `converged` says whether `tol` was reached either way.
   (`orbital_omega` is deprecated/ignored.) Asymptotic flatness is placed exactly by the
   compactified mesh.
 
+### Mesh adaptation
+
+`solve_xcts_adaptive` (`src/adaptive.jl`, `examples/solve_xcts_adaptive.jl`) starts from a
+coarse seed mesh and refines it level by level, each solve warm-started from the last
+(`transfer_solution`). After each solve it evaluates the spectral-decay indicator (a truncation
+proxy and a smoothness σ per element) and the independent constraint residual (node-weighted),
+and optionally a quantity of interest (the example's M_ADM). It stops when the proxy or the QoI
+is within tolerance, or at a budget (`max_levels`, `max_p`, `max_ndofs`). Otherwise it takes
+the region with the largest proxy and either raises the global degree (smooth, σ above
+`sigma_p_threshold`) or refines that region in h (rough). Three rules keep it from refining in
+h when the error is set by the degree:
+
+- **σ is trusted only from `sigma_trust_p = 4`.** Below that degree the decay fit has too few
+  modes to tell a rough field from an under-resolved smooth one, so the driver raises p while
+  it can.
+- **An h-move that left the QoI unchanged** (by less than `qoi_stall_factor × qoi_tol`) forces
+  a p-move next; and two levels agreeing count as convergence only across a p-move, or once
+  `p = max_p`.
+- **An h-move over `max_ndofs`** is replaced by the p-move when p has room; the budget is
+  checked before a level is built. With no move inside the budget the driver stops and keeps
+  the last solved level.
+
+Without these rules the binary of the example doubled its elements at `p = 2` until it hit the
+budget and returned its `p = 2` value, M_ADM = 1.311; with them it raises p to 4 and returns
+1.161 (see [HISTORY.md](HISTORY.md#adaptive-h-runaway)).
+
 ## Solution files
 
 `save_solution` and `load_solution` (`src/io.jl`) write and read a solution as HDF5 that
@@ -385,7 +412,7 @@ weights are in `test/test_groups.jl`; every file runs on its own.
   free data and the per-hole shift-BC data (no solve), one
   mortar solve (matrix-free, fixed lapse, with ILU and with AMG), the LOR operator's in-place
   assembly against its triplets and both preconditioners on it, the h-refinement path of the
-  adaptive driver, the solved-data diagnostics, the constraints on the conforming single
+  adaptive driver and its refinement rules on the binary's meshes (no solve), the solved-data diagnostics, the constraints on the conforming single
   hole, the binary setup, and a solution file read back to the bit with its refusals
   (`io_tests`).
 - **gate** adds the instantiations that cost most: the Neumann-lapse solve, the
