@@ -13,6 +13,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Test tiers](#test-tiers)
 - [Per-hole horizon spins](#per-hole-horizon-spins)
 - [Moving holes](#moving-holes)
+- [Continuation after the centre fix](#continuation-after-the-centre-fix)
 - [AMG preconditioner](#amg-preconditioner)
 
 ## Origin
@@ -152,3 +153,18 @@ several solves of the `d = 10` pair at `p = 10`:
   inside their block, are now eliminated before the hierarchy is built. The fix is the
   coarse solve shifted by `10⁻⁶` of the mean diagonal.
 
+## Continuation after the centre fix
+
+2026-12-14:
+
+- Reran the separation continuation (d = 8 → 2.2) on Symmetry after the excision-centre fix:
+  p = 2 (job 638722, 14 min) and, for the first time, p = 4 (job 638739, 3 h 33 min, the new
+  `jobs/continuation-p4.toml`). Both reach d = 2.2, as the runs with the wrong centres did
+  (analysis/REPORT.md §1, June 2026). At d = 8 the starting residual fell from 20 (old, ILU-GMRES)
+  to 1.75 (matrix-free), as expected when the superposed background nearly satisfies the
+  horizon condition about the right centres; the solver changed too, so this is not a clean
+  comparison. Results in [CODE.md](CODE.md#measurements).
+- p = 2 is not resolved for the masses (M_ADM 1.30–1.37 against 1.16–1.21 at p = 4).
+- Correction: a first reading of the p = 2 run called d = 3.5 Penrose-violating by comparing
+  M_ADM with the sum of the irreducible masses. For two horizons the bound is
+  √(M₁² + M₂²); it holds.

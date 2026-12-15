@@ -60,7 +60,7 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
   JVP/VJP and precompute are threaded.
 - Format with JuliaFormatter (`.JuliaFormatter.toml`: blue style, margin 132).
 - Cluster jobs are [SimLaunch](https://github.com/eschnett/SimLaunch.jl) specs in `jobs/`
-  (`gate`, `full`, `single`, `binary`, `continuation`, `adaptive`), committed; see SimLaunch's
+  (`gate`, `full`, `single`, `binary`, `continuation`, `continuation-p4`, `adaptive`), committed; see SimLaunch's
   `CONVERTING.md` and `SPEC.md`. Each names `symmetry` (one 64-core AMD node, see the
   `symmetry-hpc` skill) and most also `local`:
 

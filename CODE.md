@@ -353,8 +353,41 @@ copies `bc_modify`, the mortar reduction and the restriction to the free DOFs ma
 operator (16 GB each). The ILU build, about 400 s a Newton step at `p = 10`, becomes about
 25 s with AMG; the iterations do not fall, so the solve time stays about ILU's.
 
+**The separation continuation.** The equal-mass pair at rest, `M = 1/2` each, excision at
+`r₊ = 1`, attenuation width `d`, walked from `d = 8` to `2.2`
+(`examples/continuation_separation.jl`, `jobs/continuation.toml` and
+`jobs/continuation-p4.toml`), one 64-core Symmetry AMD node, December 2026, after the
+excision-centre fix (main `197609d`), matrix-free Newton–Krylov with the ILU preconditioner:
+
+| d | p = 2: Newton | M_ADM | M_irr each | p = 4: Newton | M_ADM | M_irr each | horizons (p = 4) |
+|---|---|---|---|---|---|---|---|
+| 8.0 | 4 | 1.370 | 0.499 | 4 | 1.158 | 0.577 | both MOTS, \|Θ\| ≲ 1e-14 |
+| 7.0 | 3 | 1.339 | 0.502 | 3 | 1.158 | 0.587 | both MOTS |
+| 5.5 | 4 | 1.303 | 0.542, 0.536 | 4 | 1.164 | 0.607 | both MOTS |
+| 3.5 | 5 | 1.297 | 0.714 | 5 | 1.203 | 0.666 | both MOTS |
+| 2.2 | 10 | 1.318 | (artefact) | 25 | 1.210 | (artefact) | (artefact) |
+
+- `p = 2` (job 638722, 16 271 DOFs a field) took 14 min; `p = 4` (job 638739, 124 003 a
+  field) took 3 h 33 min, 2 h 21 min of it the step to `d = 2.2`.
+- `p = 2` is not resolved: M_ADM is 0.15–0.21 higher than at `p = 4`, the finder calls the
+  excisions "not trapped" at `d = 8` and `7`, and M_irr jumps. At `p = 4` every excision is a
+  MOTS to round-off, and the binding energy M_ADM − 2 M_irr is −4% at `d = 5.5` (the
+  adaptive runs found M_irr ≈ 0.585 and −4% at `d = 6`) and −10% at `d = 3.5`. The Penrose
+  bound for two horizons, M_ADM ≥ √(M₁² + M₂²), holds everywhere (0.94 ≤ 1.20 at `d = 3.5`).
+- The horizons grow from the bare 0.5 to 0.58–0.67, and M_ADM exceeds the bare mass sum of 1.
+- **(open)** At `d = 2.2` the per-hole finder (started at `1.1 r₊`) ends inside the excision,
+  where the solved-data evaluator falls back to the free data, and returns the free data's
+  horizon (areal radius 0.868, M_irr 0.434, analysis/REPORT.md §4's free-data values) or a
+  non-trapped surface. The excision itself is a MOTS by construction; its area could be
+  measured directly instead.
+- **(open)** Newton stops at ‖R‖ ≈ 1.4·10⁻⁸ at every separation at both degrees, short of
+  `tol = 1e-10` (`converged=false`); GMRES's relative tolerance is 10⁻⁸. At `d = 2.2`, `p = 4`,
+  GMRES hits its 400 iterations in every Newton step, and 25 steps reach only 5.3·10⁻⁷.
+
 **Inconsistent:** `analysis/REPORT.md` describes the supported path as using ILU-GMRES,
 while [Discretization](#discretization) gives `linear = :matrix_free` as the default.
+Its binary results (§1, §4) also predate the excision-centre fix: those runs used the
+origin as the centre of both excision spheres.
 
 ## Known limitations
 

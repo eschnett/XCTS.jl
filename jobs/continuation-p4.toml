@@ -1,8 +1,9 @@
 # The separation continuation to a close binary at the production degree p = 4
 # (examples/continuation_separation.jl <p> <d0> <dtarget>), the same ramp as
 # `continuation.toml`'s p = 2 run: d from 8 to 2.2, warm-starting each step. At p = 2 the ramp
-# took 14 min on one 64-core node (job 638722); p = 4 has about 8 times the unknowns, hence
-# `amdq` and 12 h. No laptop table: the script is meant for a compute node.
+# took 14 min on one 64-core node (job 638722); p = 4, with 7.6 times the unknowns, took
+# 3 h 33 min (job 638739), hence `amdq` and 12 h. No laptop table: the script is meant for a
+# compute node.
 name = "continuation-p4"
 description = "XCTS separation continuation to a close binary, p = 4"
 
