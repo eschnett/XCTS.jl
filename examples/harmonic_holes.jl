@@ -4,10 +4,13 @@
 # radius `R1` inside each hole's core (`horizon_bc = false`), i⁰ outside. Prints the
 # Newton history, the independent constraints (the solved data and the free data on the
 # same mesh), the ADM mass and each hole's horizon, and with `save=<file>` writes the
-# solution (`m`, `mesh`, `p`, `U`, `dof`, the options) by `Serialization` for the host
-# tool that puts it onto a TreeAMR forest.
+# solution for the host tool that puts it onto a TreeAMR forest: as HDF5 when the name
+# ends in `.h5` (`save_solution`; the mesh, the numbering and the fields as arrays, read
+# by `load_solution` on any later Julia and XCTS: `CODE.md`, "Solution files"), otherwise
+# by `Serialization` (`m`, `mesh`, `p`, `U`, `dof`, the options), which only the same
+# Julia and the same XCTS read back.
 #
-#     julia -t 32 --project=. examples/harmonic_holes.jl d=8 p=8 M_h=32 save=out.jls
+#     julia -t 32 --project=. examples/harmonic_holes.jl d=8 p=8 M_h=32 save=out.h5
 #
 # Keys (defaults): d=8 (0: one hole at the origin, on harmonic_single.jl's mesh) mass=0.5
 #   R1=0.125 ell=d p=6 M=2 M_h=16 M_f=4 M_i=2 M_s=4 (pair) / L=0.25 A=0.5 (one hole)
@@ -37,14 +40,15 @@
 # speed is quasi-circular (Newtonian: v = ½√(2·mass/d)) is the caller's choice.
 #
 # Resuming: with `save=<file>`, each degree of `pseq` but the last is saved as it finishes,
-# to `<file>.p<p>` (the same contents as `<file>`, written through `<file>.p<p>.tmp`, so a
-# job killed while writing leaves the previous file whole); the last degree is `<file>`.
-# A run killed inside a degree resumes from the last finished one, with the same arguments
-# and `u0file=<file>.p<p>`: the degrees up to `p` are skipped and the sequence goes on from
-# the next. With nothing left after the saved degree, the last one is solved again from it.
+# to `<file>.p<p>`, or `<stem>.p<p>.h5` for `save=<stem>.h5` (the same contents as
+# `<file>`, written through a `.tmp` file, so a job killed while writing leaves the
+# previous file whole); the last degree is `<file>`. A run killed inside a degree resumes
+# from the last finished one, with the same arguments and `u0file=` that file (either
+# format): the degrees up to `p` are skipped and the sequence goes on from the next. With
+# nothing left after the saved degree, the last one is solved again from it.
 #
-#     … pseq=2,4,6,8,10 save=out.jls                      # killed inside p = 10
-#     … pseq=2,4,6,8,10 save=out.jls u0file=out.jls.p8    # solves p = 10 only
+#     … pseq=2,4,6,8,10 save=out.h5                       # killed inside p = 10
+#     … pseq=2,4,6,8,10 save=out.h5 u0file=out.p8.h5      # solves p = 10 only
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
@@ -81,13 +85,9 @@ velocities = d == 0 ? [SVector(0.0, vt, 0)] : [SVector(-vr, vt, 0), SVector(vr, 
 # The low-level constructor takes each component already in place, and moving: `centers` are
 # the attenuations' centres, and `velocities` only tell the excision BCs how the holes move. `boost` boosts the frame, so a hole moving at `vel` is
 # boosted by `−vel`.
-function place(c, vel)
-    h = Harmonic(Mass, 0.0)
-    any(!iszero, vel) && (h = boost(h, -vel))
-    return iszero(c) ? h : translate(h, SVector(0.0, c[1], c[2], c[3]))
-end
-m = SuperposedKerrSchildSpEC(SuperposedKerrSchild([place(c, v) for (c, v) in zip(centers, velocities)],
-                                                  centers, [ell for _ in centers]; velocities))
+# `harmonic_holes_free_data` is the recipe a solution file's reader rebuilds them by.
+nh = length(centers)
+m = harmonic_holes_free_data(fill(Mass, nh), zeros(nh), centers, velocities, fill(ell, nh))
 mesh = d == 0 ?
     make_one_hole_ball_mortar_mesh(Float64, R1, Inf, Mt; L, A, M_f, M_h, M_i, M_s,
                                    inner_bc = :dirichlet, outer_bc = :dirichlet) :
@@ -107,7 +107,7 @@ prev = nothing
 # `u0file=<file>`: the continuation starts from a saved solution (`save=`) on the same
 # mesh, at its own degree, instead of from the free data — `pseq=10` after a `p = 8` run.
 if haskey(OPT, "u0file")
-    sv = deserialize(OPT["u0file"])
+    sv = endswith(OPT["u0file"], ".h5") ? load_solution(OPT["u0file"]) : deserialize(OPT["u0file"])
     sv.mesh.Ne == mesh.Ne && sv.R1 == R1 && sv.d == d ||
         error("u0file: the saved solution is on another mesh (Ne $(sv.mesh.Ne), R1 $(sv.R1), d $(sv.d)) " *
               "than this run's (Ne $(mesh.Ne), R1 $R1, d $d)")
@@ -127,9 +127,15 @@ if haskey(OPT, "u0file")
     global pseq = todo
 end
 # The solution of one degree, as `save=` writes it, through a temporary file.
+const SAVE_H5 = endswith(save, ".h5")
+degreefile(pk) = SAVE_H5 ? "$(chop(save; tail = 3)).p$pk.h5" : "$save.p$pk"
 function savesol(path, pk, s)
-    tmp = path * ".tmp"
-    t = @elapsed begin
+    t = @elapsed if SAVE_H5
+        save_solution(path; mesh, p = pk, U = s.U, dof = s.dof, masses = fill(Mass, nh),
+                      spins = zeros(nh), centers, velocities, widths = fill(ell, nh), R1, d,
+                      options = OPT)
+    else
+        tmp = path * ".tmp"
         serialize(tmp, (; m, mesh, p = pk, U = s.U, dof = s.dof, opts = copy(OPT),
                         centers, velocities, Mass, R1, ell, d))
         mv(tmp, path; force = true)
@@ -153,7 +159,7 @@ for pk in pseq
             s.dof.ndofs, t, Sys.maxrss() / 2^30)
     flush(stdout)
     global prev = (; U = s.U, dof = s.dof, p = pk)
-    (!isempty(save) && pk != last(pseq)) && savesol("$save.p$pk", pk, s)
+    (!isempty(save) && pk != last(pseq)) && savesol(degreefile(pk), pk, s)
 end
 @printf("  rel L² change from the free data: ψ %.3e  β %.3e  Q %.3e\n", s.relψ, s.relβ, s.relQ)
 flush(stdout)

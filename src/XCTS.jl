@@ -32,6 +32,8 @@ spatial infinity i⁰. See `CODE.md` for the supported configuration.
 * `adaptive.jl`    — `solve_xcts_adaptive`: convergence-driven mesh adaptation (spectral-decay +
                      constraint indicators, per-region h / global-p refinement, quality guard,
                      transfer warm-start) that automates the choice of mesh parameters.
+* `io.jl`          — `save_solution` / `load_solution`: a solution as an HDF5 file that
+                     depends on neither Julia's version nor XCTS's types.
 """
 module XCTS
 
@@ -46,6 +48,7 @@ include("constraints.jl")
 include("adm.jl")
 include("transfer.jl")
 include("adaptive.jl")
+include("io.jl")
 
 export NewtonResult
 export SuperposedKerrSchild, SuperposedKerrSchildSpEC, ConformalSlice
@@ -60,5 +63,6 @@ export hamiltonian_constraint, momentum_constraint, constraint_norms, constraint
 export adm_quantities
 export transfer_solution
 export solve_xcts_adaptive
+export save_solution, load_solution, harmonic_holes_free_data
 
 end # module XCTS

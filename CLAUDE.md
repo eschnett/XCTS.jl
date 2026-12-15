@@ -91,6 +91,9 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
 - The matrix-free solve holds one `dG` cache, no assembled mass matrix, and no apply
   temporaries; a large intermediate gets a stage of its own (`_stage!`) and a `_reclaim!`
   after it ([CODE.md](CODE.md#the-matrix-free-solves-memory)).
+- A solution file's layout is a format: a change to what `save_solution` writes, or to a
+  HexMeshes patch kind or `harmonic_holes_free_data`, raises `SOLUTION_FORMAT_VERSION` or
+  keeps old files reading ([CODE.md](CODE.md#solution-files)).
 - The single black hole must keep recovering Kerr-Schild to machine precision; a
   regression there is a bug ([README.md](README.md#status)).
 - Bare masses sum to 1 ([CODE.md](CODE.md#free-data-background-and-ansatz)).
