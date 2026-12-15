@@ -15,7 +15,8 @@ using XCTS: SuperposedKerrSchild, solve_xcts, assemble_coupled_jacobian_tangent,
             conformal_ricci_scalar, mean_curvature
 using HexMeshes: make_shell_mesh, make_one_hole_ball_mortar_mesh
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, dof_coords,
-                gauss_weights, gauss_jacobian_inv, precompute_gauss, ndofs, boundary_dofs, build_constraints
+                gauss_weights, gauss_jacobian_inv, precompute_gauss, ndofs, boundary_dofs, build_constraints,
+                assemble_mass
 using StaticArrays: SVector
 using ForwardDiff, LinearAlgebra, SparseArrays, Random
 
@@ -53,6 +54,54 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         # ForwardDiff-through-residual oracle agrees with the hand-written JVP
         yad = matfree_jvp_ad(u -> XCTS.assemble_coupled_residual(u, dof, mesh, tq, w, Ji, P), U, v)
         @test norm(y - yad) / norm(yad) < 1e-11
+    end
+
+    # The memory-lean pieces of the matrix-free solve must be what they replace, or the solve
+    # changes with them: the dG cache refilled in place against a fresh one, the BC rows zeroed
+    # in place and summed against `M − D·M + A`, the mortar reduction restricted to the free
+    # DOFs first against restricting the reduced operator, all to the bit, and the quadrature
+    # norm against the assembled consistent mass matrix to roundoff.
+    @testset "memory-lean pieces = what they replace" begin
+        p = 2
+        mesh = make_one_hole_ball_mortar_mesh(Float64, 1.5, Inf, 4; M_f = 2, M_h = 1, M_i = 1, M_s = 1,
+                                              inner_bc = :dirichlet)
+        refel = ReferenceElement(Float64, p); qr = QuadratureRule(refel, p + 2)
+        tq = TensorQuadrature(refel, qr, Val(3)); dof = DofHandler(mesh, p); nd = ndofs(dof)
+        w = gauss_weights(mesh, tq); Ji = gauss_jacobian_inv(mesh, tq); fd = _fdc(m)
+        P = precompute_gauss(mesh, tq, fd)
+        X = dof_coords(dof, mesh, refel)
+        U = zeros(NF * nd)
+        for gi in 1:nd
+            if all(isfinite, X[gi]); f = _exact_fields(m, X[gi]); for c in 1:NF; U[(c - 1) * nd + gi] = f[c]; end
+            else U[gi] = 1.0; U[4nd + gi] = 1.0; end
+        end
+        Random.seed!(3)
+        U2 = U .* (1 .+ 1e-2 .* rand(NF * nd))
+        _progress("dG cache in place, BC rows, restricted reduction, quadrature norm")
+        dg = XCTS.precompute_dg(U, dof, mesh, tq, Ji, P)
+        dgr = XCTS.precompute_dg(U2, dof, mesh, tq, Ji, P)
+        XCTS.precompute_dg!(dgr, U, dof, mesh, tq, Ji, P)
+        @test dgr == dg
+        @test_throws DimensionMismatch XCTS.precompute_dg!(dg[1:1, :], U, dof, mesh, tq, Ji, P)
+
+        M = assemble_loworder_jacobian(U, dof, mesh, refel, fd)
+        n = size(M, 1)
+        mask = zeros(n); mask[[(f - 1) * nd + g for f in (2, 5) for g in 1:nd if rand() < 0.2]] .= 1.0
+        A = Diagonal(mask) * sprandn(n, n, 5 / n) + Diagonal(mask)
+        ref = (M - Diagonal(mask) * M) + A
+        new = XCTS._zero_rows!(copy(M), mask) + A
+        @test findnz(new) == findnz(ref)
+
+        C, indep = build_constraints(dof, mesh, refel)
+        Ccpl = blockdiag(ntuple(_ -> C, NF)...)
+        free = sort!(unique!(rand(1:size(Ccpl, 2), size(Ccpl, 2) - 100)))
+        Cf = Ccpl[:, free]
+        @test findnz(transpose(Cf) * M * Cf) == findnz((transpose(Ccpl) * M * Ccpl)[free, free])
+
+        Mm = assemble_mass(dof, mesh, tq)
+        for e in (randn(nd), U[1:nd])
+            @test XCTS._mnorm2(e, dof, mesh, tq, w) ≈ dot(e, Mm * e) rtol = 1e-13
+        end
     end
 
     @testset "LOR preconditioner: sparse + accelerates GMRES" begin

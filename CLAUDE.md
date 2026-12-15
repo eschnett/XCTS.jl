@@ -88,6 +88,9 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
 - Keep both preconditioners of the matrix-free path working, `precond = :ilu` (the default)
   and `:amg`; AMG needs one hierarchy per field, and the LOR operator is assembled in place,
   never from triplets ([CODE.md](CODE.md#the-low-order-preconditioner)).
+- The matrix-free solve holds one `dG` cache, no assembled mass matrix, and no apply
+  temporaries; a large intermediate gets a stage of its own (`_stage!`) and a `_reclaim!`
+  after it ([CODE.md](CODE.md#the-matrix-free-solves-memory)).
 - The single black hole must keep recovering Kerr-Schild to machine precision; a
   regression there is a bug ([README.md](README.md#status)).
 - Bare masses sum to 1 ([CODE.md](CODE.md#free-data-background-and-ansatz)).

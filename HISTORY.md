@@ -13,8 +13,9 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Test tiers](#test-tiers)
 - [Per-hole horizon spins](#per-hole-horizon-spins)
 - [Moving holes](#moving-holes)
-- [Continuation after the centre fix](#continuation-after-the-centre-fix)
 - [AMG preconditioner](#amg-preconditioner)
+- [Continuation after the centre fix](#continuation-after-the-centre-fix)
+- [Memory of the matrix-free solve](#memory-of-the-matrix-free-solve)
 
 ## Origin
 
@@ -168,3 +169,40 @@ several solves of the `d = 10` pair at `p = 10`:
 - Correction: a first reading of the p = 2 run called d = 3.5 Penrose-violating by comparing
   M_ADM with the sum of the irreducible masses. For two horizons the bound is
   √(M₁² + M₂²); it holds.
+
+## Memory of the matrix-free solve
+
+2026-12-14, so that step H5's `p = 10` solves of the `d = 10` pair fit a 256 GB Symmetry AMD
+node. The AMG section's estimate of about 240 GB at `p = 10` scaled the `p = 6` peak by the
+DOFs, and the brief named three candidates: the `dG` cache, GMRES's basis and the LOR
+operator's copies. Probes in the verbose log (`_memgb`) showed where the peak came from:
+
+- **The consistent mass matrix**, assembled in `solve_xcts`'s set-up for the final relative
+  norms alone, `(p + 1)⁶` triplets an element: the `p = 6` pair's set-up went from 2.8 to
+  25.7 GB on it, before Newton began. It scales with `(p + 1)⁶`, not with the DOFs: about
+  340 GB at `p = 10` while `sparse` built it, and 90 GB held through the solve. It was most
+  of step S1's 451 GB with ILU, and would have been most of AMG's `p = 10` peak too: the
+  DOF scaling of `p = 6` hid it. The norms are now taken by quadrature.
+- **Garbage of the phases.** Julia's GC found each phase's garbage only after the next had
+  allocated as much again: the old `dG` cache when the next was allocated (the baseline's
+  `p = 4` peak, 18.2 GB, was reached with two caches), the last GMRES basis during the next
+  build, five to seven vectors of every GMRES apply. Now: one cache refilled in place,
+  applies in buffers, and full collections at the phase boundaries.
+- **The LOR build's intermediates stayed rooted.** With collections between the stages,
+  the live bytes still grew by each stage's copy of the operator at `p = 4`: assigning
+  `M = nothing` or a new value over a dead intermediate does not clear the frame's GC root.
+  The stages now run in functions of their own (`_stage!`). Fewer copies too: the BC rows
+  are zeroed in place, and the mortar reduction is restricted to the free DOFs first.
+
+Measured on one Symmetry AMD node with AMG (CODE.md, "Measurements"): the pair's peak went
+from 18.2 to 10.2 GB at `p = 4` and from 49.6 to 27.4 GB at `p = 6`, at the same Newton steps,
+GMRES iterations and time; the estimate for `p = 10` was about 110 GB, and a `p = 10` run on a
+256 GB AMD node peaked at 110.7 GB (S1's production solve with ILU: 451 GB).
+
+All of it is bit for bit the old solve, the relative norms aside, which change at roundoff:
+the saved solution of the `p = 4` pair equals the baseline's, and a test checks each piece
+against what it replaced (`matfree_tests`, "memory-lean pieces").
+
+Kept, not cut: GMRES's 200-vector basis (30 GB at `p = 10`; fewer vectors would change the
+restarts) and a `Float32` or recomputed `dG` (26 GB; the Jacobian would no longer be exact).
+

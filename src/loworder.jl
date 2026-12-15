@@ -242,6 +242,43 @@ function _lor_element!(Kb::Array{Float64, 3}, Gb::Vector{NTuple{8, Int}}, off::I
     return nothing
 end
 
+# Each stage of the operator's construction replaces the box's content inside a function of its
+# own, `_stage!`, and the collection after it frees the stage's input. In one function body the
+# intermediates stayed alive to its end, whatever was assigned over them (the GC roots of a
+# frame are not cleared when a value dies): at p = 4 the operator's live memory grew by each
+# stage's copy, about 85 GB at p = 10.
+@noinline function _stage!(box::Base.RefValue{Any}, f)
+    box[] = f(box[])
+    return nothing
+end
+
+# The LOR operator with its BC rows, mortar-reduced and restricted to the free DOFs: `Mff`.
+@noinline function _lor_free_operator(U, dof, mesh, refel, freedata, bc_modify, Ccpl, free, full, mem)
+    box = Ref{Any}(nothing)
+    _stage!(box, _ -> assemble_loworder_jacobian(U, dof, mesh, refel, freedata; full = full))
+    push!(mem, :assembled => _memgb())
+    _stage!(box, bc_modify)                                    # add horizon-Robin / shift BC rows
+    _reclaim!()                                                # (each copy is 16 GB at p = 10)
+    push!(mem, :bc => _memgb())
+    if Ccpl === nothing
+        _stage!(box, M -> M[free, free])
+    else
+        # Mortar reduction and restriction at once: `Cfᵀ M Cf` with `Cf = Ccpl[:, free]` is
+        # `(Ccplᵀ M Ccpl)[free, free]` bit for bit (the product's columns and rows are
+        # independent of the others), without the copy of the whole reduced operator.
+        Cf = Ccpl[:, free]
+        _stage!(box, M -> transpose(Cf) * M)
+        _reclaim!()
+        push!(mem, :reduced => _memgb())
+        _stage!(box, M -> M * Cf)
+    end
+    _reclaim!()
+    push!(mem, :free => _memgb())
+    Mff = box[]::SparseMatrixCSC{Float64, Int}
+    box[] = nothing
+    return Mff
+end
+
 """
     build_loworder_preconditioner(U, dof, mesh, refel, freedata; bc_modify = identity,
                                   Ccpl = nothing, free, precond = :ilu, τ = 1e-3, scale = false,
@@ -275,19 +312,11 @@ function build_loworder_preconditioner(U::AbstractVector{Float64}, dof::DofHandl
     precond in (:ilu, :amg) || throw(ArgumentError("precond must be :ilu or :amg, got :$precond"))
     issorted(free) || throw(ArgumentError("build_loworder_preconditioner: `free` must be sorted, " *
                                           "so that each field's free DOFs are one contiguous block"))
-    local Mff, nper
-    rss0 = Sys.maxrss() / 2^30                                 # the process's peak so far (GB)
-    ta = @elapsed begin
-        M = assemble_loworder_jacobian(U, dof, mesh, refel, freedata; full = full)
-        M = bc_modify(M)                                       # add horizon-Robin / shift BC rows
-        Ccpl === nothing || (M = transpose(Ccpl) * M * Ccpl)   # mortar reduce (sparse ⇒ cheap)
-        nper = size(M, 1) ÷ NF                                 # DOFs per field (field-major)
-        Mff = M[free, free]
-        M = nothing
-    end
+    mem = Pair{Symbol, Any}[:start => _memgb()]               # the verbose log's memory probes
+    nper = (Ccpl === nothing ? NF * dof.ndofs : size(Ccpl, 2)) ÷ NF   # DOFs per field (field-major)
+    ta = @elapsed Mff = _lor_free_operator(U, dof, mesh, refel, freedata, bc_modify, Ccpl, free, full, mem)
     n = length(free)
     nnz_M = nnz(Mff)
-    rss_asm = Sys.maxrss() / 2^30
     local op
     if precond === :ilu
         local F
@@ -302,7 +331,7 @@ function build_loworder_preconditioner(U::AbstractVector{Float64}, dof::DofHandl
             F = ilu(Mff; τ = Float64(τ))
             op = _PrecOp((y, x) -> ldiv!(y, F, x), n)
         end
-        verbose && @info "LOR preconditioner (ILU)" n nnz_M nnz_LU = nnz(F.L) + nnz(F.U) scale τ assemble_s = ta ilu_s = tf maxrss_GB = (rss0, rss_asm, Sys.maxrss() / 2^30)
+        verbose && @info "LOR preconditioner (ILU)" n nnz_M nnz_LU = nnz(F.L) + nnz(F.U) scale τ assemble_s = ta ilu_s = tf mem = (; mem..., built = _memgb())
     else
         # Field of each free DOF: `free` is sorted and the coupled vector field-major, so each
         # field's free DOFs are one contiguous range.
@@ -311,7 +340,7 @@ function build_loworder_preconditioner(U::AbstractVector{Float64}, dof::DofHandl
         tf = @elapsed P = _amg_preconditioner(Mff, ranges; theta = amg_theta, cycles = amg_cycles)
         Mff = nothing
         op = _PrecOp((y, x) -> _amg_apply!(y, P, x), n)
-        verbose && @info "LOR preconditioner (AMG)" n nnz_M nnz_AMG = _amg_nnz(P) levels = _amg_levels(P) amg_theta amg_cycles assemble_s = ta amg_s = tf maxrss_GB = (rss0, rss_asm, Sys.maxrss() / 2^30)
+        verbose && @info "LOR preconditioner (AMG)" n nnz_M nnz_AMG = _amg_nnz(P) levels = _amg_levels(P) amg_theta amg_cycles assemble_s = ta amg_s = tf mem = (; mem..., built = _memgb())
     end
     verbose && flush(stderr)
     return op
