@@ -17,6 +17,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Continuation after the centre fix](#continuation-after-the-centre-fix)
 - [Memory of the matrix-free solve](#memory-of-the-matrix-free-solve)
 - [Resumable degree sequences](#resumable-degree-sequences)
+- [Solution files](#solution-files)
 
 ## Origin
 
@@ -218,3 +219,15 @@ temporary file) and resumes after the saved degree with `u0file=`, and Newton ca
 floor (`stall_steps`; the example's `stall=4`). The `p = 10` pair of the memory work had
 spent 25 of its 29 steps there too.
 
+## Solution files
+
+2026-12-15. Erik asked for robust output rather than checkpoints: `harmonic_holes.jl save=`
+wrote the solution by `Serialization`, whose files only the same Julia and the same XCTS
+types read back (the earlier `u0-p4.jls` of the memory runs no longer deserialized after a
+struct changed). He chose HDF5 with the mesh stored explicitly over the run's parameters and
+a rebuild by the HexMeshes builder, which would tie the file to the builder producing the
+same mesh; the mesh costs about 0.7 MiB of the 170 MB of the `p = 10` pair's file. The free
+data stay a recipe with its parameters, since they are an analytic metric, and the check
+points are what make that safe. `HDF5` became a dependency. `Serialization` stays for any
+other file name, so TreeGeneralizedHarmonic's loader (`bench/xcts_metric.jl`) and its scripts
+read what they read before.

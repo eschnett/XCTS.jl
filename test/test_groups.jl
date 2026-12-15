@@ -19,7 +19,8 @@ const TEST_FILES = [testfile("horizon_bc_tests", 144),
                     testfile("binary_tests", 6),
                     testfile("constraints_tests", 88),
                     testfile("adaptive_tests", 151),
-                    testfile("matfree_tests", 108)]
+                    testfile("matfree_tests", 108),
+                    testfile("io_tests", 20)]
 
 # A group lighter than a minute of weight is not worth a process, since each pays the
 # shared compilation again (the shared module's default). `XCTS_TEST_GROUPS` sets the number

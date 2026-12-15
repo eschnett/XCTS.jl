@@ -15,6 +15,7 @@ The current design of the package and the reasons for it. For users, see
   - [Free data ("background") and ansatz](#free-data-background-and-ansatz)
   - [Initial guess (Newton)](#initial-guess-newton)
   - [Boundary conditions](#boundary-conditions)
+- [Solution files](#solution-files)
 - [Code structure](#code-structure)
 - [Tests](#tests)
 - [Measurements](#measurements)
@@ -244,9 +245,9 @@ GMRES solve.
   previous separation; see `examples/continuation_separation.jl`).
 - A continuation in the degree (`examples/harmonic_holes.jl pseq=2,4,…`): each degree from
   the last one's solution. With `save=<file>` each finished degree but the last is saved to
-  `<file>.p<p>` (through a temporary file), and `u0file=<file>.p<p>` resumes the sequence
-  after it, skipping the degrees up to `p`: a job killed inside a degree loses that degree
-  only.
+  `<file>.p<p>`, or `<stem>.p<p>.h5` for `save=<stem>.h5` (through a temporary file), and
+  `u0file=` that file resumes the sequence after it, skipping the degrees up to `p`: a job
+  killed inside a degree loses that degree only.
 
 **The residual floor.** The fixed-lapse pair's Newton residual stops falling at about
 `1.5·10⁻⁸`, above the default `tol = 1e-10`. Newton then takes steps of a few per cent each until `maxit`: 24 steps,
@@ -295,6 +296,53 @@ single holes reach `tol`; `converged` says whether `tol` was reached either way.
   (`orbital_omega` is deprecated/ignored.) Asymptotic flatness is placed exactly by the
   compactified mesh.
 
+## Solution files
+
+`save_solution` and `load_solution` (`src/io.jl`) write and read a solution as HDF5 that
+neither Julia's version nor XCTS's types can make unreadable, unlike `Serialization`, whose
+files only the same Julia and the same struct layouts read back. `examples/harmonic_holes.jl
+save=<file>.h5` writes one; any other name keeps `Serialization`.
+
+**What is data and what is code.** Everything that is a number of the solution is stored:
+the fields, the DOF numbering, and the mesh, every array of the `HexMeshes.Mesh` with each
+patch's map as its kind and parameters. The free data are an analytic metric, so they are
+stored as the parameters of their recipe, `harmonic_holes_free_data` (masses, spins,
+centers, velocities, attenuation widths). The maps' formulas, the interpolation and the
+free data's metric stay code. So the reader rebuilds the `Mesh` from its arrays and the
+numbering with `DofHandler`, refuses a numbering or GLL nodes other than the file's, and
+evaluates `solved_spacetime` (α, β, γ, K) again at the file's 32 check points, which the
+writer spread over the elements. It refuses a difference beyond `1e-12` relative there: a
+later version that changed a formula would otherwise give other data from the same file.
+The two files of a test-sized solve (`test/io_tests.jl`) and of `harmonic_holes.jl` at
+`p = 3` read back to the bit, and `solved_spacetime` from them is the writer's.
+
+**The layout** (format version 1; Julia's array shapes, so a row-major reader such as
+`h5py` sees each shape reversed):
+
+| Path | Contents |
+|---|---|
+| `/` attributes | `format = "XCTS solution"`, `format_version`, `xcts_version`, `julia_version`, `created` |
+| `solution/U` | `ndofs × 5`, the columns ψ, β^x, β^y, β^z, Q (`solve_xcts`'s field-major vector) |
+| `solution/local2global` | `Int32[(p+1)³, Ne]`: element `e`'s nodal values of a field are `U[local2global[:, e], f]`, at the GLL nodes, `ξ` fastest |
+| `solution/nodes` | the GLL nodes of degree `p` on `[0, 1]`; attributes `p`, `ndofs` |
+| `mesh/…` | `vertex_coords`, `vertex_idx`, `neighbour`, `neighbour_face`, `orientation`, `bdry`, `patch_id`, `patch_idx`, `patch_element_offset`, attribute `Ne`: the `Mesh`'s fields |
+| `mesh/patches/…` | `kind` (HexMeshes' `PatchKind`), `dims`, `dir`, `params[24, np]` |
+| `mesh/mortar/…` | `rowptr` and each `MortarSegment` field as an array |
+| `free_data/…` | `masses`, `spins`, `centers[3, nh]`, `velocities[3, nh]`, `widths`; attribute `kind = "harmonic_holes"` |
+| `run/…` | attributes `R1`, `d`; `option_keys`, `option_values` (the run's `key=value` arguments) |
+| `checks/…` | `x[3, K]`, `alpha`, `beta[3, K]`, `gamma[3, 3, K]`, `K[3, 3, K]` |
+
+A patch's `params` are its struct's fields in order, padded with zeros: `Cubic` `x_lo, x_hi`;
+`Wedge` and `Shell` `a_lo, a_hi, b_lo, b_hi, c_lo, c_hi, R1, R2` (`R2 = Inf` is the
+compactified shell, `r = R1/(1 − a)`); `Inflation` the same with `L, R1` and the center;
+`WarpedCubic` `x_lo, x_hi, amplitude` and the warp (0 diagonal, 1 coupled); `TrilinearHex`
+the eight corners. HexMeshes' docstrings of these structs have the maps.
+
+**Size.** The mesh is small and the fields are the file: for the S1 pair at `p = 10`
+(`d = 10`, `M_h = 20`, `M_f = 2`; 3760 elements, 50 patches, 832 mortar segments) the mesh's
+arrays are about 0.7 MiB, the numbering 20 MB and the fields 151 MB (3.78 million DOFs a
+field). At `p = 3` the file of the single hole is 1.1 MB.
+
 ## Code structure
 
 - `src/XCTS.jl` — module, includes, exports; its docstring lists what each file does.
@@ -310,6 +358,7 @@ single holes reach `tol`; `converged` says whether `tol` was reached either way.
 - `src/diagnostics.jl` — apparent horizons, horizon masses and spins.
 - `src/transfer.jl` — mesh-to-mesh warm-start transfer.
 - `src/adaptive.jl` — `solve_xcts_adaptive`, automated h/p mesh adaptation.
+- `src/io.jl` — `save_solution` / `load_solution`, [solution files](#solution-files).
 - `examples/` — driver scripts (single BH, binary, separation continuation, adaptive,
   harmonic free data); options are passed as `key=value` arguments or `XCTS_*` env vars.
 - `jobs/` — SimLaunch job specs for cluster and laptop runs of the tests and examples.
@@ -337,7 +386,8 @@ weights are in `test/test_groups.jl`; every file runs on its own.
   mortar solve (matrix-free, fixed lapse, with ILU and with AMG), the LOR operator's in-place
   assembly against its triplets and both preconditioners on it, the h-refinement path of the
   adaptive driver, the solved-data diagnostics, the constraints on the conforming single
-  hole, and the binary setup.
+  hole, the binary setup, and a solution file read back to the bit with its refusals
+  (`io_tests`).
 - **gate** adds the instantiations that cost most: the Neumann-lapse solve, the
   isolated-horizon BCs on a mortar mesh, a spinning hole with Kerr's Ω⃗_H and a boosted
   hole with its horizon velocity in both systems (`horizon_bc_tests`), the adaptive p-refinement to
