@@ -5,6 +5,7 @@ authors = ["Erik Schnetter <schnetter@gmail.com>"]
 
 [deps]
 AbstractSphericalHarmonics = "ee470b23-2871-4f3a-b920-8523874a9e46"
+AlgebraicMultigrid = "2169fc97-5a83-5252-b627-83903c6c433c"
 ApparentHorizonFinder = "2326d305-03d0-4260-ba27-fc7d1edfc55d"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 HexCGSEM = "527ce69b-967c-43f6-b7d4-68e2f4f577e3"
@@ -26,6 +27,7 @@ KorzynskiSpin = {path = "../KorzynskiSpin.jl"}
 SpacetimeMetrics = {path = "../SpacetimeMetrics"}
 
 [compat]
+AlgebraicMultigrid = "2.0.2"
 ForwardDiff = "1"
 HexCGSEM = "0.1"
 HexMeshes = "1.11, 2"

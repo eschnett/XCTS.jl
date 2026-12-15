@@ -13,6 +13,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Test tiers](#test-tiers)
 - [Per-hole horizon spins](#per-hole-horizon-spins)
 - [Moving holes](#moving-holes)
+- [AMG preconditioner](#amg-preconditioner)
 
 ## Origin
 
@@ -115,3 +116,39 @@ whose unstructured curved-tet meshes capped accuracy at ~2e-4.
   taken: P_ADM/γMv = 0.985 at p = 3 and 1.006 at p = 4. Rejected: imposing helical symmetry,
   ∂_t K = −(Ω₀ × x)·∇K, which needs Ω₀; near hole a it differs from −Vₐ·∇K only by the
   rotation about cₐ.
+
+## AMG preconditioner
+
+2026-12-14, for TreeGeneralizedHarmonic's step H5, whose eccentricity iterations need
+several solves of the `d = 10` pair at `p = 10`:
+
+- The production solve of step S1's pair (`p = 10`, 3.78 M DOFs a field,
+  `make_two_hole_ball_mortar_mesh` with `M_h = 20 M_f = 2`, fixed lapse, `ilu_tau = 1e-3`)
+  peaked at 451 GB in 3601 s on 192 Trillium cores, 7 Newton steps: the LOR operator had
+  1.0·10⁹ nonzeros and its ILU factor 4.65·10⁹, each ILU about 400 s, built twice. That
+  rules out Symmetry's 256 GB AMD nodes and its 384 GB node. Erik asked about a matrix-free
+  preconditioner; the first step taken is algebraic multigrid on the existing LOR operator
+  (`precond = :amg`), and the LOR operator assembled in place instead of from triplets.
+  A matrix-free p-multigrid with Chebyshev–Jacobi smoothing is the longer-term option.
+- Tried and rejected, on the boosted hole (`d = 0 v = 0.2 lapse = fixed`, `p = 2 → 4`):
+  one smoothed-aggregation hierarchy on the whole system, with one near-null vector per
+  field, did not precondition at all (GMRES at its 400 iterations in every Newton step,
+  Newton stuck at `‖R‖ = 0.13`); Ruge–Stüben per field took 304, 267, 128 GMRES iterations
+  at `p = 4` against smoothed aggregation's 217, 167, 82; a strength threshold of `0.08`
+  instead of `0` gave the pair a larger hierarchy (1.13 against 0.77 of the operator's
+  nonzeros) and more iterations.
+- The LOR assembly pushed every sub-cell's 40×40 entries as triplets (`Int`, `Int`,
+  `Float64`) and called `sparse`: about 2.4 triplets per nonzero, held at once with
+  `sparse`'s own copy, serially. It now builds the pattern first and adds the values in
+  place on the threads, bit for bit the same operator (checked against the old code on a
+  shell and a mortar mesh at `p = 2, 4`, with and without `lor_full`, at 1 and 16 threads).
+- `_lagged_solve` held the old preconditioner while it built the new one; it now drops it
+  first.
+- The first AMG did not converge with the horizon Robin and shift BCs (the gate tier's shell
+  solve, 17 % off the `:lu` root): its field blocks there are singular, since the LOR operator
+  has no tie to i⁰ and the excision is not Dirichlet, and the exact coarse solve (an unshifted
+  sparse LU, the library's default sparse QR too) cannot serve a singular block. Suspected
+  first and not the cause, but kept: rows that a BC replaced by a nodal constraint, unsymmetric
+  inside their block, are now eliminated before the hierarchy is built. The fix is the
+  coarse solve shifted by `10⁻⁶` of the mean diagonal.
+

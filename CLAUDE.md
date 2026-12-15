@@ -85,6 +85,9 @@ matrix-free Newton–Krylov, targeting ~1e-10. See [CODE.md](CODE.md#method).
   no longer independent ([CODE.md](CODE.md#accuracy-and-diagnostics)).
 - Keep `linear = :lu` and `:ilu_gmres` working; they are the small-system validation
   paths ([CODE.md](CODE.md#discretization)).
+- Keep both preconditioners of the matrix-free path working, `precond = :ilu` (the default)
+  and `:amg`; AMG needs one hierarchy per field, and the LOR operator is assembled in place,
+  never from triplets ([CODE.md](CODE.md#the-low-order-preconditioner)).
 - The single black hole must keep recovering Kerr-Schild to machine precision; a
   regression there is a bug ([README.md](README.md#status)).
 - Bare masses sum to 1 ([CODE.md](CODE.md#free-data-background-and-ansatz)).

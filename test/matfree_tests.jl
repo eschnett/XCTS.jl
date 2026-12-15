@@ -71,6 +71,26 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         Mlo = assemble_loworder_jacobian(U, dof, mesh, refel, _fdc(m))
         _progress("LOR sparsity + GMRES acceleration")
         @test nnz(Mlo) < 100 * NF * nd                                    # O(DOFs), not (p+1)⁶
+        # The in-place assembly (pattern first, values added by column owner) against the
+        # sub-cells' own matrices summed as triplets in the sub-cells' order: bit for bit, and
+        # with the full coupling too. Guards a pattern that misses an entry (a value added at
+        # the wrong row), a column added twice or by two threads, and a lost sub-cell.
+        for full in (false, true)
+            Xn = XCTS.node_coords(mesh, refel); nsub = p^3
+            Kb = Array{Float64, 3}(undef, 8NF, 8NF, nsub); Gb = Vector{NTuple{8, Int}}(undef, nsub)
+            Ii = Int[]; Jj = Int[]; Vv = Float64[]
+            for e in 1:mesh.Ne
+                XCTS._lor_element!(Kb, Gb, 0, e, U, dof, Xn, _fdc(m), full)
+                for sc in 1:nsub, ft in 1:NF, a in 1:8, fs in 1:NF, b in 1:8
+                    Gb[sc][1] == 0 && continue
+                    val = Kb[(ft - 1) * 8 + a, (fs - 1) * 8 + b, sc]
+                    val == 0.0 && continue
+                    push!(Ii, (ft - 1) * nd + Gb[sc][a]); push!(Jj, (fs - 1) * nd + Gb[sc][b]); push!(Vv, val)
+                end
+            end
+            Mref = sparse(Ii, Jj, Vv, NF * nd, NF * nd)
+            @test (full ? assemble_loworder_jacobian(U, dof, mesh, refel, _fdc(m); full = true) : Mlo) == Mref
+        end
         bd = union(boundary_dofs(dof, mesh; tags = (Int8(2),)), boundary_dofs(dof, mesh; tags = (Int8(1),)))
         dirset = Set{Int}(); for g in bd, f in 1:NF; push!(dirset, (f - 1) * nd + g); end
         free = setdiff(1:NF * nd, dirset); Jff = J[free, free]; b = randn(length(free))
@@ -85,15 +105,35 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
         xs, ss = matfree_gmres((y, u) -> mul!(y, Jff, u), b, length(free); N = precs, rtol = 1e-8, itmax = 5000, memory = 300)
         @test ss.niter < su.niter ÷ 2
         @test norm(xs - (Jff \ b)) / norm(Jff \ b) < 1e-6
+        # Algebraic multigrid on the same operator, one hierarchy per field, one and two
+        # V-cycles: a preconditioner of the same operator (guards a hierarchy applied to the
+        # wrong field's range, the couplings to earlier fields with the wrong sign, a second
+        # cycle that restarts from zero).
+        for cycles in (1, 2)
+            pa = build_loworder_preconditioner(U, dof, mesh, refel, _fdc(m); free = free, precond = :amg,
+                                               amg_cycles = cycles)
+            xa, sa = matfree_gmres((y, u) -> mul!(y, Jff, u), b, length(free); N = pa, rtol = 1e-8, itmax = 5000,
+                                   memory = 300)
+            @test sa.niter < su.niter ÷ 2
+            @test norm(xa - (Jff \ b)) / norm(Jff \ b) < 1e-6
+        end
+        # The field blocks: each field's free DOFs are one range, in field order, and the
+        # hierarchy's nonzeros are of the order of the operator's.
+        Mff = Mlo[free, free]
+        fr = [searchsortedfirst(free, (f - 1) * nd + 1):searchsortedlast(free, f * nd) for f in 1:NF]
+        Pa = XCTS._amg_preconditioner(Mff, fr)
+        @test Pa.ranges == fr
+        @test XCTS._amg_nnz(Pa) < 2 * nnz(Mff)
     end
 
     # A matrix-free solve must reproduce the assembled :lu solution (line-search & dogleg).
-    function _check_solve(mesh; kw...)
+    # `mf` are options of the matrix-free solves only (the preconditioner).
+    function _check_solve(mesh; globs = (:linesearch, :dogleg), mf = (;), kw...)
         p = 2
         ref = solve_xcts(m, mesh, p; linear = :lu, init = :seed, tol = 1e-10, maxit = 40, kw...)
-        for glob in (:linesearch, :dogleg)
+        for glob in globs
             s = solve_xcts(m, mesh, p; linear = :matrix_free, globalization = glob,
-                           init = :seed, tol = 1e-10, maxit = 40, kw...)
+                           init = :seed, tol = 1e-10, maxit = 40, mf..., kw...)
             @test norm(s.U - ref.U) / norm(ref.U) < 1e-7
         end
         return ref
@@ -122,12 +162,34 @@ _fdc(m) = x -> CoupledFreeData(inverse_conformal_metric(m, x), conformal_metric(
                                               inner_bc = :dirichlet)
         refel = ReferenceElement(Float64, 2); dof = DofHandler(mesh, 2)
         C, indep = build_constraints(dof, mesh, refel)
-        _check_solve(mesh; C = C, indep = indep, lapse = :fixed)
+        ref = _check_solve(mesh; C = C, indep = indep, lapse = :fixed)
+        # The AMG preconditioner on the reduced LOR operator, whose Q block is the fixed
+        # lapse's nodal rows (no strong connections: one level, the sparse LU), coupled to ψ
+        # below the diagonal: the same root. Guards the mortar reduction, the free-index
+        # blocks and the block Gauss–Seidel order.
+        _progress("mortar one-hole solve, fixed lapse, AMG")
+        s = solve_xcts(m, mesh, 2; linear = :matrix_free, globalization = :dogleg, init = :seed, tol = 1e-10,
+                       maxit = 40, C = C, indep = indep, lapse = :fixed, precond = :amg)
+        # Newton stops at the fixed lapse's residual floor (1.5e-8, with ILU as well), not at
+        # `tol`; the root is the assembled one's.
+        @test s.result.history[end] < 1e-7
+        @test norm(s.U - ref.U) / norm(ref.U) < 1e-7
+        # AMG preconditions the matrix-free path only.
+        @test_throws ArgumentError solve_xcts(m, mesh, 2; linear = :lu, C = C, indep = indep, precond = :amg)
     end
 
     @tier :gate @testset "matrix-free solve = :lu solution (horizon Robin + shift BC)" begin
         _progress("shell AH + shift solve")
         _check_solve(make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :excision);
                      horizon_bc = true, shift_bc = true)
+    end
+
+    # The AMG preconditioner with the BC rows `bc_modify` adds: the Robin rows on ψ, which
+    # couple it to β and Q (above the diagonal, dropped by the block sweep), and the shift
+    # constraint replacing the excision's β rows (unsymmetric rows inside a field block).
+    @tier :gate @testset "matrix-free solve with AMG = :lu solution (horizon Robin + shift BC)" begin
+        _progress("shell AH + shift solve, AMG")
+        _check_solve(make_shell_mesh(Float64, 2.0, Inf, 2; M_r = 2, inner_bc = :excision);
+                     globs = (:dogleg,), mf = (; precond = :amg), horizon_bc = true, shift_bc = true)
     end
 end
