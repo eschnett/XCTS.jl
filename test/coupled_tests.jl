@@ -17,7 +17,8 @@ using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, 
                 boundary_dofs, gauss_weights, gauss_jacobian_inv, precompute_gauss
 using StaticArrays: SVector, SMatrix
 using ForwardDiff: ForwardDiff
-using LinearAlgebra: norm
+using LinearAlgebra: norm, I
+using SparseArrays: sparse
 
 # Build the coupled problem and the EXACT background interpolant U (the iterate at which
 # the residual/Jacobian are exercised below).
@@ -144,5 +145,24 @@ end
         Kex = extrinsic_curvature(mbst, x)
         @test maximum(abs, Kfrom(ũ) - Kex) < 1e-12
         @test maximum(abs, Kfrom(zero(ũ)) - Kex) > 1e-3        # without ũ it is not
+    end
+end
+
+# Newton must stop at a residual floor when asked (`stall_steps`), with either globalization,
+# instead of spending every step up to `maxit` on it, and must not when not asked. A Jacobian
+# twenty times the true one makes every step reduce ‖R‖ by exactly 5 %: a floor by
+# construction, which `tol` cannot reach in `maxit` steps.
+@testset "Newton stops at a residual floor (stall_steps)" begin
+    n = 4
+    res(u) = u .- 1.0
+    jac(u) = sparse(20.0I, n, n)
+    kw = (; tol = 1e-14, maxit = 25, posfloor = nothing, αmin = 1 / 1024, verbose = false,
+          linsolve = (K, b) -> Matrix(K) \ b)
+    for dogleg in (false, true)
+        r = XCTS._newton_core(n, Dict{Int, Float64}(), res, jac, zeros(n); kw..., dogleg, stall_steps = 3)
+        @test r.iters == 3 && !r.converged
+        @test all(r.history[i] ≈ 0.95 * r.history[i - 1] for i in 2:length(r.history))
+        r0 = XCTS._newton_core(n, Dict{Int, Float64}(), res, jac, zeros(n); kw..., dogleg)
+        @test r0.iters == 25 && !r0.converged
     end
 end

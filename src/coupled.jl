@@ -758,6 +758,9 @@ The matrix-free path's preconditioner (`loworder.jl`) and its Newton steps:
   `ilu_tau` and `ilu_scale` then do not apply. See `build_loworder_preconditioner`.
 * `gmres_eta > 0` makes the Newton steps inexact: GMRES stops at the relative tolerance ‖r‖,
   capped at `gmres_eta` and never below `gmres_rtol`.
+
+`stall_steps > 0` stops Newton at the residual floor: once each of the last `stall_steps`
+steps reduced ‖R‖ by less than `stall_factor` (0.9). Off by default; see `_newton_core`.
 """
 function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Integer;
                     q::Integer = p + 2, inner_tags = (Int8(2),), outer_tags = (Int8(1),),
@@ -773,6 +776,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                     gmres_rtol::Real = 1.0e-8, linear::Symbol = :matrix_free, ilu_tau::Real = 0.01,
                     ilu_scale::Bool = false, precond_every::Integer = 1, lor_full::Bool = false, gmres_eta::Real = 0,
                     precond::Symbol = :ilu, amg_theta::Real = 0.0, amg_cycles::Integer = 3,
+                    stall_steps::Integer = 0, stall_factor::Real = 0.9,
                     mortar::Bool = false,
                     C::Union{Nothing, SparseMatrixCSC{Float64, Int}} = nothing,
                     indep::Union{Nothing, Vector{Int}} = nothing)
@@ -1129,7 +1133,8 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         res = _newton_core(n, dir, residual, jacobian, U0;
                            tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
                            verbose = verbose, linsolve = ls, admissible = admissible,
-                           dogleg = use_dogleg, precond_solve = precond_solve, linop = lop)
+                           dogleg = use_dogleg, precond_solve = precond_solve, linop = lop,
+                           stall_steps, stall_factor)
     else
         # Mortar reduction: run Newton in the INDEPENDENT coupled space (NF·n_indep),
         # reusing the full-space `residual`/`jacobian` assemblers wrapped by the
@@ -1247,7 +1252,8 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         res_w = _newton_core(nw, dir_w, residual_w, jacobian_w, U0_w;
                              tol = tol, maxit = maxit, posfloor = nothing, αmin = 1 // 1024,
                              verbose = verbose, linsolve = linsolve_w, admissible = admissible_w,
-                             dogleg = use_dogleg, precond_solve = precond_solve, linop = linop_w)
+                             dogleg = use_dogleg, precond_solve = precond_solve, linop = linop_w,
+                             stall_steps, stall_factor)
         Uf = zeros(Float64, n)
         _lift_fields!(Uf, res_w.u, Cmat, ndofs, nind)
         res = NewtonResult(Uf, res_w.converged, res_w.iters, res_w.rnorm, res_w.history)

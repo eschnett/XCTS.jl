@@ -242,6 +242,19 @@ GMRES solve.
 - The superposed background itself (`init = :seed`). For a separation sweep, walk
   the initial guess from well-separated to close holes (warm-start from the
   previous separation; see `examples/continuation_separation.jl`).
+- A continuation in the degree (`examples/harmonic_holes.jl pseq=2,4,…`): each degree from
+  the last one's solution. With `save=<file>` each finished degree but the last is saved to
+  `<file>.p<p>` (through a temporary file), and `u0file=<file>.p<p>` resumes the sequence
+  after it, skipping the degrees up to `p`: a job killed inside a degree loses that degree
+  only.
+
+**The residual floor.** The fixed-lapse pair's Newton residual stops falling at about
+`1.5·10⁻⁸`, above the default `tol = 1e-10`. Newton then takes steps of a few per cent each until `maxit`: 24 steps,
+7.4 h, of the `p = 8` H5 solve, and 25 of the `p = 10` pair in
+[Measurements](#measurements). `stall_steps > 0` (`solve_xcts`, `_newton_core`) stops it once
+each of the last `stall_steps` steps reduced `‖R‖` by less than `stall_factor` (0.9);
+`harmonic_holes.jl` passes `stall=4` by default. Off in the library, where the tests'
+single holes reach `tol`; `converged` says whether `tol` was reached either way.
 
 ### Boundary conditions
 
@@ -319,7 +332,7 @@ since XCTS does not depend on TreeAMR and keeps Julia 1.11). The test files and 
 weights are in `test/test_groups.jl`; every file runs on its own.
 
 - **quick** keeps every claim at its cheapest instantiation: the conforming-shell solves
-  and BCs, Kerr's horizon angular velocity, β = αs − V on a boosted horizon, ∂_t K of the
+  and BCs, Newton's stop at a residual floor, Kerr's horizon angular velocity, β = αs − V on a boosted horizon, ∂_t K of the
   free data and the per-hole shift-BC data (no solve), one
   mortar solve (matrix-free, fixed lapse, with ILU and with AMG), the LOR operator's in-place
   assembly against its triplets and both preconditioners on it, the h-refinement path of the

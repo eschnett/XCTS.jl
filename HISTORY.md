@@ -16,6 +16,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [AMG preconditioner](#amg-preconditioner)
 - [Continuation after the centre fix](#continuation-after-the-centre-fix)
 - [Memory of the matrix-free solve](#memory-of-the-matrix-free-solve)
+- [Resumable degree sequences](#resumable-degree-sequences)
 
 ## Origin
 
@@ -205,4 +206,15 @@ against what it replaced (`matfree_tests`, "memory-lean pieces").
 
 Kept, not cut: GMRES's 200-vector basis (30 GB at `p = 10`; fewer vectors would change the
 restarts) and a `Float32` or recomputed `dG` (26 GB; the Jacobian would no longer be exact).
+
+## Resumable degree sequences
+
+2026-12-15, at Erik's request. TreeGeneralizedHarmonic's step H5 ran the orbiting pair
+(`d = 10`, `v = 0.1424`, fixed lapse, `pseq=2,4,6,8,10`, ILU) for 15.6 h on a Symmetry node
+and lost everything: at `p = 8` Newton spent 24 steps, 7.4 h, at the residual floor under the
+default `tol = 1e-10`, the job reached its limit inside `p = 10`, and `save=` was written only
+at the end. `harmonic_holes.jl` now saves every finished degree (`<save>.p<p>`, through a
+temporary file) and resumes after the saved degree with `u0file=`, and Newton can stop at the
+floor (`stall_steps`; the example's `stall=4`). The `p = 10` pair of the memory work had
+spent 25 of its 29 steps there too.
 
