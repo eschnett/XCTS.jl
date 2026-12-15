@@ -11,6 +11,7 @@ The current design of the package and the reasons for it. For users, see
 - [Method](#method)
   - [Discretization](#discretization)
   - [The low-order preconditioner](#the-low-order-preconditioner)
+  - [The matrix-free solve's memory](#the-matrix-free-solves-memory)
   - [Free data ("background") and ansatz](#free-data-background-and-ansatz)
   - [Initial guess (Newton)](#initial-guess-newton)
   - [Boundary conditions](#boundary-conditions)
@@ -153,12 +154,58 @@ the triplets gave, bit for bit. The triplets of the whole mesh (about 2.4 per no
 bytes each) and `sparse`'s copy of them were several times the operator; the in-place
 assembly holds the operator and a batch buffer of 420 MB.
 
+**The build holds at most two copies of the operator.** The BC rows replace the operator's
+rows in place (`_zero_rows!`, then one sum with the small matrix of the replacement rows:
+`M − D·M + S` bit for bit, without the copies `D·M` and `M − D·M`), and the mortar reduction
+is restricted to the free DOFs before its second product (`Cfᵀ M Cf` with `Cf = Ccpl[:, free]`,
+which is `(Ccplᵀ M Ccpl)[free, free]` bit for bit). Each stage runs in a function of its own
+(`_stage!`) with a collection after it ([below](#the-matrix-free-solves-memory)).
+
 **(open)** The GMRES count grows with p with either preconditioner (the pair's largest: 109,
 189, 347 with ILU and 212, 324, 400 with one-cycle AMG at `p = 2, 4, 6`). Lowering it for good
 needs a better low-order operator or a p-multigrid with Chebyshev–Jacobi smoothing on the
 spectral operator itself, which would also remove the LOR operator's memory. The V-cycles are
 serial, as the ILU's triangular solves are: an iteration at `p = 6` takes 2.5 s with one cycle,
 3.7 s with three.
+
+### The matrix-free solve's memory
+
+What a matrix-free solve holds, with its size for the `p = 10` pair (18.9 M DOFs, 8.3 M Gauss
+points; [Measurements](#measurements)):
+
+- the free data, Jacobians and weights at the Gauss points (`precompute_gauss`), about 5 GB;
+- **one** cache of the pointwise tangent `dG` (a 20×20 matrix a Gauss point, 26 GB), refilled
+  in place at every iterate (`precompute_dg!`). An operator of an earlier iterate refuses to
+  apply once a later one has refilled the cache;
+- the preconditioner: AMG about 0.8 of the LOR operator's nonzeros (13 GB); while it is built,
+  the LOR operator and one copy of it (16 GB each), never more;
+- during a solve, GMRES's basis, up to 200 vectors (30 GB).
+
+What it does not hold:
+
+- **the consistent mass matrix.** The final relative norms (`relψ`, `relβ`, `relQ`) are
+  `∫ e²` by the solve's quadrature (`_mnorm2`), which is `eᵀ M e` to roundoff. The assembled
+  `M` had `(p + 1)⁶` triplets an element: 23 GB of the `p = 6` pair's set-up, about 340 GB
+  at `p = 10` while `sparse` built it and 90 GB through the solve;
+- an apply's temporaries: GMRES's applies (`_Jf!`, `_Jfw!`) and the operator's BC products
+  work in buffers of the solve, where each apply left about seven vectors of garbage before
+  (1 GB a GMRES iteration at `p = 10`);
+- garbage of the last phase: `_reclaim!` (a full collection, and `malloc_trim` on glibc)
+  runs before each preconditioner build, after it, before each GMRES solve, and between the
+  build's stages. Left to itself, the GC found a phase's garbage (the old preconditioner, the
+  build's copies, the last basis) only after the next phase had allocated as much again. A
+  collection costs about 0.9 s on a 64-core Symmetry node, five a Newton step: 40 s of the
+  pair's `p = 2` stage, nothing measurable from `p = 4` on.
+
+Each stage of the LOR build replaces the content of a box inside a function of its own
+(`_stage!`): in one function body every intermediate stayed alive to its end, whatever was
+assigned over it, since a frame's GC roots are not cleared when a value dies. That held
+every copy the build made of the operator (with the old BC rows and mortar reduction, six)
+until it returned.
+
+The verbose log prints the process's peak, its resident set and the GC's live bytes
+(`_memgb`) at the set-up, after each `dG` cache, at each stage of the build and after each
+GMRES solve.
 
 ### Free data ("background") and ansatz
 
@@ -317,7 +364,7 @@ to the residual floor of `1.5·10⁻⁸` at each degree. Without `ũ` the same r
 settings its production solve needs), one 64-core Symmetry AMD node, December 2026. `p = 4`
 continues from `p = 2` (`pseq=2,4`), `p = 6` from that `p = 4` solution (`u0file`). The
 preconditioner's nonzeros are given against the LOR operator's; the peak is the process's
-`maxrss`.
+`maxrss`, of the code before the memory reductions (the next table).
 
 | p | DOFs | precond | nonzeros | build | Newton | GMRES iterations | solve | peak |
 |---|---|---|---|---|---|---|---|---|
@@ -341,17 +388,42 @@ Newton steps (2457 s, 52.8 GB) and three, the default, 4, 45, 345, 206 in 4 (244
 the `p = 6` peaks were 48.5 GB with one-cycle AMG and 55.6 GB with ILU (3052 s): ILU's peak
 held a quarter of garbage, its earlier factors, AMG's a twentieth.
 
+**The matrix-free solve's memory** ([above](#the-matrix-free-solves-memory)), on the same pair
+with AMG (three cycles), one 64-core Symmetry AMD node, December 2026: `p = 4` from `p = 2`
+(`pseq=2,4`), `p = 6` from that `p = 4` solution (`u0file`). Before is the code with the
+assembled mass matrix, a cache an iterate, allocating applies and the build's copies; after is
+the current code. Each pair of runs takes the same Newton steps and GMRES iterations, and
+saves the same solution bit for bit.
+
+| p | DOFs | Newton | GMRES iterations | solve before | solve after | peak before | peak after |
+|---|---|---|---|---|---|---|---|
+| 4 | 1.19 M | 5 | 8, 16, 64, 189, 199 | 537 s | 536 s | 18.2 GB | 10.2 GB |
+| 6 | 4.03 M | 4 | 4, 45, 345, 206 | 1990 s | 1849 s | 49.6 GB | 27.4 GB |
+
+The `p = 6` run's live memory between the phases is 10.8 GB (the `dG` cache, 8.8 GB, and the
+free data), and its peak is reached at the end of the 345-iteration GMRES solve: that, the
+preconditioner and the full 200-vector basis. Before, its set-up alone went from 2.8 to 25.7 GB
+on the mass matrix, and the build's copies of the operator stayed live to its end (34 GB live
+after its BC rows against 14 GB now). The `p = 2` stage takes 135 s against 100 s, the
+collections' 5 s a Newton step.
+
 **The pair at `p = 10`** (18.9 M DOFs, 4.7 times `p = 6`'s, 3.0 times its Gauss points). Step
-S1's production solve with ILU peaked at 451 GB on a Trillium node; the `p = 6` ILU peak scaled
-by the DOFs and the fill's growth (4.30 → 4.65) gives 420 GB with the old assembly, so the
-scaling by DOFs is the one that matches. AMG's `p = 6` peak scales the same way to about
-240 GB of `maxrss` (155 GB if it scaled with the Gauss points instead), about 230 GB of it
-live (the hinted peak): within the 384 GB node with room, and at the 256 GB nodes' limit.
-Below it needs the next cuts: the cached pointwise Jacobian
-(`precompute_dg`, 26 GB a Newton iterate at `p = 10`), GMRES's 200-vector basis (30 GB) and the
-copies `bc_modify`, the mortar reduction and the restriction to the free DOFs make of the LOR
-operator (16 GB each). The ILU build, about 400 s a Newton step at `p = 10`, becomes about
-25 s with AMG; the iterations do not fall, so the solve time stays about ILU's.
+S1's production solve with ILU peaked at 451 GB on a Trillium node, most of it the mass
+matrix's assembly (`(p + 1)⁶` triplets an element, about 340 GB at `p = 10`). Scaling the
+current `p = 6` peak, the 10.8 GB held between the phases by the Gauss points and the rest by
+the DOFs, gives about 110 GB with AMG. Measured on one 256 GB AMD node (from the `p = 6` solution,
+`/mnt/beegfs/eschnetter/claude/xcts-mem/f10`, December 2026): **110.7 GB**, in 6.2 h. 33 GB are
+held between the phases (the `dG` cache 26 GB of it); each preconditioner build peaks at
+75–87 GB (the LOR operator is 18 GB); the peak is the third
+Newton step's GMRES solve, 400 iterations (GMRES 172, 400, 98 in the three hard steps, about
+20 s an iteration), 106 GB at its end. **(open)** That is about 25 GB above the phase's live
+data and full basis: garbage of the solve's applies, presumably the AMG V-cycles' temporaries,
+which a collection only finds afterwards. Newton reached `2.8·10⁻⁸` in four steps and then
+spent 25 more at the residual floor (`1.5·10⁻⁸`), since the run passed the example's
+`tol = 1e-10` and `maxit = 30`; `tol = 2e-8` stops it after the fourth. The ILU build, about
+400 s a Newton step at `p = 10`, is about 140 s with AMG (115 s of it the LOR operator's
+assembly and the collections, 23 s the hierarchies); the iterations do not fall, so the solve
+time stays about ILU's.
 
 **The separation continuation.** The equal-mass pair at rest, `M = 1/2` each, excision at
 `r₊ = 1`, attenuation width `d`, walked from `d = 8` to `2.2`

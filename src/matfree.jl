@@ -25,16 +25,26 @@ end
 
 """
     precompute_dg(U, dof, mesh, tq, Ji, P) → Matrix{SMatrix{20,20,Float64,400}}
+    precompute_dg!(dg, U, dof, mesh, tq, Ji, P) → dg
 
 The pointwise tangent `dG` at every Gauss point `(qf, e)` of the frozen iterate `U`. `dG` is
 constant across all Krylov matvecs at a given Newton iterate, so caching it (memory ≈
-`nq·Ne·400` floats — O(DOFs), far below the `(p+1)⁶` matrix) makes each matvec a cheap dense
-apply instead of re-AD-ing `_fluxsource` at every point. Passed to `_bulk_jvp!`/`_bulk_vjp!`.
+`nq·Ne·400` floats — O(DOFs), far below the `(p+1)⁶` matrix; 26 GB for the p = 10 pair) makes
+each matvec a cheap dense apply instead of re-AD-ing `_fluxsource` at every point. Passed to
+`_bulk_jvp!`/`_bulk_vjp!`. `precompute_dg!` refills a cache of size `(nq, Ne)` in place, which
+is how `solve_xcts` holds one cache, not one an iterate.
 """
 function precompute_dg(U::AbstractVector{Float64}, dof::DofHandler{3}, mesh::Mesh{3},
                        tq::TensorQuadrature{3}, Ji, P)
-    nl = tq.nl; ndofs = dof.ndofs; l2g = dof.local2global
     dg = Matrix{SMatrix{20, 20, Float64, 400}}(undef, tq.nq, mesh.Ne)
+    return precompute_dg!(dg, U, dof, mesh, tq, Ji, P)
+end
+
+function precompute_dg!(dg::Matrix{SMatrix{20, 20, Float64, 400}}, U::AbstractVector{Float64},
+                        dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, Ji, P)
+    size(dg) == (tq.nq, mesh.Ne) ||
+        throw(DimensionMismatch("precompute_dg!: the cache is $(size(dg)), the mesh needs $((tq.nq, mesh.Ne))"))
+    nl = tq.nl; ndofs = dof.ndofs; l2g = dof.local2global
     # Each element writes only its own `dg[:, e]` columns — no scatter — so the element loop
     # parallelizes directly over disjoint chunks (thread-local `uloc` scratch); result unchanged.
     @sync for (lo, hi) in _elem_chunks(mesh.Ne)

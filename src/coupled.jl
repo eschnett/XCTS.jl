@@ -24,11 +24,11 @@
 
 using HexMeshes: Mesh, is_conforming
 using HexCGSEM: ReferenceElement, QuadratureRule, TensorQuadrature, DofHandler, dof_coords,
-                boundary_dofs, assemble_mass, gauss_weights, gauss_jacobian_inv, precompute_gauss,
+                boundary_dofs, gauss_weights, gauss_jacobian_inv, precompute_gauss,
                 solve_dirichlet_lu, build_constraints
 using StaticArrays: SVector, SMatrix, SArray
 using LinearAlgebra: LinearAlgebra, dot, transpose, mul!, ldiv!, Diagonal, norm
-using SparseArrays: sparse, SparseMatrixCSC, blockdiag, findnz
+using SparseArrays: sparse, SparseMatrixCSC, blockdiag, findnz, rowvals, nonzeros, nzrange
 using ForwardDiff: ForwardDiff
 using Krylov: gmres
 using IncompleteLU: ilu
@@ -44,6 +44,19 @@ function _elem_chunks(Ne::Integer)
     nchunks = max(1, min(Ne, Threads.nthreads()))
     bnds = round.(Int, range(0, Ne; length = nchunks + 1))
     return [(bnds[t] + 1, bnds[t + 1]) for t in 1:nchunks]
+end
+
+# The process's memory in GB, for the verbose log: its peak so far (`maxrss`), its resident
+# set now (Linux only, else NaN) and the GC's count of live bytes (those its last collection
+# kept plus everything allocated since, garbage included).
+function _memgb()
+    rss = NaN
+    if Sys.islinux()
+        f = split(read("/proc/self/statm", String))
+        rss = parse(Int, f[2]) * Int(ccall(:getpagesize, Cint, ())) / 2^30
+    end
+    r(x) = round(x; digits = 2)
+    return (maxrss = r(Sys.maxrss() / 2^30), rss = r(rss), live = r(Base.gc_live_bytes() / 2^30))
 end
 
 "Precomputed, iterate-independent free data at one Gauss point."
@@ -399,7 +412,35 @@ end
     return (ψ, β[1], β[2], β[3], lapse(m, x) * ψ)
 end
 
-_mnorm2(e, M) = dot(e, M * e)
+# ∫ e² over the mesh by the solve's quadrature: `eᵀ M e` with the consistent mass matrix `M`
+# (`HexCGSEM.assemble_mass`, `Vᵀ diag(w) V` an element), without assembling it. `M` has
+# `(p + 1)⁶` triplets an element, 6.7·10⁹ for the p = 10 pair, about 360 GB while `sparse`
+# builds it and 90 GB held through the solve, for the final relative norms alone. Per element
+# on the threads, summed in element order (thread-count independent).
+function _mnorm2(e::AbstractVector, dof::DofHandler{3}, mesh::Mesh{3}, tq::TensorQuadrature{3}, w)
+    nl = tq.nl; l2g = dof.local2global; V = tq.V
+    s = Vector{Float64}(undef, mesh.Ne)
+    @sync for (lo, hi) in _elem_chunks(mesh.Ne)
+        Threads.@spawn begin
+            el = Vector{Float64}(undef, nl)
+            @inbounds for k in lo:hi
+                for a in 1:nl
+                    el[a] = e[l2g[a, k]]
+                end
+                acc = 0.0
+                for q in 1:tq.nq
+                    v = 0.0
+                    for a in 1:nl
+                        v += V[q, a] * el[a]
+                    end
+                    acc += w[q, k] * v^2
+                end
+                s[k] = acc
+            end
+        end
+    end
+    return sum(s)
+end
 
 # Embed a scalar `ndofs × ndofs` block matrix into the (f,f) diagonal block of the
 # coupled `NF·ndofs` Jacobian (field-major), shifting its `findnz` indices by `off =
@@ -475,6 +516,20 @@ function _lapse_mask(nper::Int, ks::Vector{Int}, n::Int)
     return Diagonal(d)
 end
 
+# Zero, in place, the stored entries of the rows of `M` where `mask` is nonzero (their pattern
+# stays): the first half of replacing those rows by BC rows, `M − D·M + A` with `D =
+# Diagonal(mask)`, without the two full copies `D·M` and `M − D·M` make. The sum with `A` that
+# follows drops the zeros, so the result is that expression's, bit for bit.
+function _zero_rows!(M::SparseMatrixCSC, mask::AbstractVector)
+    rows = rowvals(M); vals = nonzeros(M)
+    Threads.@threads for j in 1:size(M, 2)
+        @inbounds for k in nzrange(M, j)
+            mask[rows[k]] != 0 && (vals[k] = zero(eltype(vals)))
+        end
+    end
+    return M
+end
+
 # ---- Lagged LOR preconditioner ------------------------------------------------------
 # Building the LOR preconditioner (assembly + ILU, both serial) dominates a matrix-free Newton
 # step on a large mesh. The Jacobian is applied exactly either way, so a preconditioner from an
@@ -492,25 +547,61 @@ _LaggedPrec() = _LaggedPrec(nothing, 0)
 # Newton residual, `rhs = −r`), capped at `eta` and never below `rtol`. Newton then still
 # converges superlinearly, and the early steps — far from the root, where a 1e-12 solve is
 # wasted — cost a fraction of the GMRES iterations.
+#
+# The memory between the solve's phases is returned before the next one: a full collection
+# at every call, before the build and before GMRES. Each phase leaves garbage of its own size
+# (the old preconditioner, the build's copies of the LOR operator, the last GMRES basis, 30 GB
+# for the p = 10 pair), and the GC, left to itself, finds it only well after the next phase
+# has allocated as much again. A collection costs about a second there, a Newton step about
+# twenty minutes.
+# On glibc the freed memory goes back to the system too (`malloc_trim`): the arrays below
+# glibc's mmap threshold (32 MB at most, GMRES's basis vectors up to p = 6) are freed into
+# its heap otherwise and stay resident.
+const _MALLOC_TRIM = Ref{Union{Nothing, Bool}}(nothing)
+function _reclaim!()
+    GC.gc()
+    if Sys.islinux() && _MALLOC_TRIM[] !== false
+        try
+            ccall(:malloc_trim, Cint, (Csize_t,), 0)
+            _MALLOC_TRIM[] = true
+        catch
+            _MALLOC_TRIM[] = false                 # not glibc
+        end
+    end
+    return nothing
+end
+
+# A new preconditioner in `lag`. The old one is dropped and collected before the new one is
+# built, so that the two are never held at once (an ILU factor of the p = 10 pair is 74 GB),
+# and the build's intermediates are collected before GMRES allocates its basis.
+function _fresh_prec!(lag::_LaggedPrec, mkprec, U)
+    lag.op = nothing
+    _reclaim!()
+    lag.op = mkprec(U)
+    lag.uses = 0
+    _reclaim!()
+    return lag
+end
+
 function _lagged_solve(lag::_LaggedPrec, every::Integer, mkprec, U, apply!, rhs, n::Int;
                        rtol::Real, verbose::Bool, eta::Real = 0)
     fresh = false
-    # The old preconditioner is dropped before the new one is built, so that the two are
-    # never held at once (an ILU factor of the p = 10 pair is 74 GB).
     if lag.op === nothing || lag.uses >= every
-        lag.op = nothing; lag.op = mkprec(U); lag.uses = 0; fresh = true
+        _fresh_prec!(lag, mkprec, U); fresh = true
+    else
+        _reclaim!()
     end
     lag.uses += 1
     rtol = eta > 0 ? max(rtol, min(eta, norm(rhs))) : rtol
     # The relative residual GMRES reached (one more apply; only when verbose).
     _rel(x) = (y = similar(rhs); apply!(y, x); norm(y - rhs) / norm(rhs))
     t = @elapsed x, st = matfree_gmres(apply!, rhs, n; N = lag.op, rtol = rtol, memory = 200)
-    verbose && (@info "matfree-gmres" niter = st.niter solved = st.solved fresh rtol reached = _rel(x) seconds = t;
+    verbose && (@info "matfree-gmres" niter = st.niter solved = st.solved fresh rtol reached = _rel(x) seconds = t mem = _memgb();
                 flush(stderr))
     if !st.solved && !fresh
-        lag.op = nothing; lag.op = mkprec(U); lag.uses = 1
+        _fresh_prec!(lag, mkprec, U); lag.uses = 1
         t = @elapsed x, st = matfree_gmres(apply!, rhs, n; N = lag.op, rtol = rtol, memory = 200)
-        verbose && (@info "matfree-gmres (rebuilt)" niter = st.niter solved = st.solved reached = _rel(x) seconds = t;
+        verbose && (@info "matfree-gmres (rebuilt)" niter = st.niter solved = st.solved reached = _rel(x) seconds = t mem = _memgb();
                     flush(stderr))
     end
     return x
@@ -722,6 +813,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                                fixed_lapse ? 0.0 : mean_curvature_time_derivative(m, x))   # only the lapse equation uses ∂_t K
     end
     P = precompute_gauss(mesh, tq, freedata)
+    verbose && (@info "solve_xcts: free data" mem = _memgb(); flush(stderr))
 
     coords = dof_coords(dof, mesh, refel)
     finite = [all(isfinite, x) for x in coords]
@@ -804,7 +896,6 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
 
     # Fixed lapse: the densitized lapse α̃ = αψ⁻⁶ of the background at every free Q node.
     # On the Dirichlet nodes the background values already satisfy Q = α̃ψ⁷.
-    Mmat = assemble_mass(dof, mesh, tq)
     _atilde(g) = _densitized_lapse(m, coords[g])
     lapse_k = fixed_lapse ? [g for g in 1:ndofs if finite[g] && !haskey(dir, gidx(5, g, ndofs))] : Int[]
     lapse_a = Float64[_atilde(g) for g in lapse_k]
@@ -883,16 +974,24 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             shift_rowmask[i * ndofs + g] = 1.0
         end
     end
-    Dmask = Diagonal(shift_rowmask)
     Lmask = _lapse_mask(ndofs, lapse_k, n)
     # BC modification of a sparse bulk operator M (matches the residual's BCs): add the
     # apparent-horizon Robin Jacobian (ψ-rows coupled to (ψ,β,Q) via J̃(∂β)), then replace the
     # excision β rows with the Killing-horizon shift constraint, and with a fixed lapse the
     # free Q rows with the nodal Q = α̃ψ⁷ rows. Cheap — boundary/algebraic.
+    # `M` is the caller's own: the replaced rows are zeroed in place, and the replacement rows
+    # (small) added at once, which is `M − Dmask·M + S` and then `− Lmask·M + L` bit for bit
+    # (the masks' rows are disjoint fields, and S and L live on their own rows only) without
+    # their full copies of the operator (16 GB each for the LOR operator at p = 10).
     _bc_modify(M, U) = begin
         horizon_bc && (M = M + horizon_solved_jac(hcache, U, ndofs, n))
-        shift_bc && (M = M - Dmask * M + _shift_constraint_jac(U, shift_g, shift_s, ndofs, n))
-        fixed_lapse && (M = M - Lmask * M + _lapse_jac(U, ndofs, lapse_k, lapse_a, n))
+        if shift_bc || fixed_lapse
+            shift_bc && _zero_rows!(M, shift_rowmask)
+            fixed_lapse && _zero_rows!(M, Lmask.diag)
+            A = shift_bc ? _shift_constraint_jac(U, shift_g, shift_s, ndofs, n) : nothing
+            fixed_lapse && (L = _lapse_jac(U, ndofs, lapse_k, lapse_a, n); A = A === nothing ? L : A + L)
+            M = M + A
+        end
         M
     end
 
@@ -905,30 +1004,50 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         # allocation per GMRES iteration. Sized NF·nl·Ne (the local-DOF layout `_bulk_jvp!` fills).
         _jvp_scratch = Matrix{Float64}(undef, NF * tq.nl, mesh.Ne)
         _vjp_scratch = Matrix{Float64}(undef, NF * tq.nl, mesh.Ne)
+        # The pointwise tangent's cache, one per solve, refilled in place at every iterate: an
+        # old cache is never beside the new one (26 GB each for the p = 10 pair). An operator
+        # applied after a later `jacobian` call would read the later iterate's tangent, so it
+        # refuses (`dggen`).
+        dgref = Ref{Matrix{SMatrix{20, 20, Float64, 400}}}()
+        dggen = Ref(0)
+        # Buffers of the in-place applies (`fwd!`, `adj!`): a BC product, added afterwards as
+        # `y .+= A * v` added it, and the adjoint's masked copy of its argument.
+        bctmp = Vector{Float64}(undef, n)
+        adjtmp = Vector{Float64}(undef, n)
         jacobian = function (U)
             Hsp = horizon_bc ? horizon_solved_jac(hcache, U, ndofs, n) : nothing
             Ssp = shift_bc ? _shift_constraint_jac(U, shift_g, shift_s, ndofs, n) : nothing
             Lsp = fixed_lapse ? _lapse_jac(U, ndofs, lapse_k, lapse_a, n) : nothing
-            dgc = precompute_dg(U, dof, mesh, tq, Ji, P)   # cache dG once per iterate (matvec-invariant)
-            fwd = function (v)
-                y = _bulk_jvp!(Vector{Float64}(undef, n), U, v, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _jvp_scratch)
-                Hsp === nothing || (y .+= Hsp * v)
+            isassigned(dgref) || (dgref[] = Matrix{SMatrix{20, 20, Float64, 400}}(undef, tq.nq, mesh.Ne))
+            dgc = dgref[]
+            gen = (dggen[] += 1)
+            tdg = @elapsed precompute_dg!(dgc, U, dof, mesh, tq, Ji, P)   # dG once per iterate (matvec-invariant)
+            verbose && (@info "dG cache" seconds = tdg mem = _memgb(); flush(stderr))
+            current() = dggen[] == gen ||
+                error("solve_xcts: a Jacobian operator applied after a later iterate refilled the dG cache")
+            # y = J·v, in place (`y` is overwritten; full space, BCs included)
+            fwd! = function (y, v)
+                current()
+                _bulk_jvp!(y, U, v, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _jvp_scratch)
+                Hsp === nothing || (mul!(bctmp, Hsp, v); y .+= bctmp)
                 if shift_bc
                     @inbounds for g in shift_g, i in 1:3
                         y[i * ndofs + g] = 0.0
                     end
-                    y .+= Ssp * v
+                    mul!(bctmp, Ssp, v); y .+= bctmp
                 end
                 if fixed_lapse
                     @inbounds for g in lapse_k
                         y[4 * ndofs + g] = 0.0
                     end
-                    y .+= Lsp * v
+                    mul!(bctmp, Lsp, v); y .+= bctmp
                 end
                 return y
             end
-            adj = function (x)
-                xm = copy(x)
+            # y = Jᵀ·x, in place
+            adj! = function (y, x)
+                current()
+                xm = copyto!(adjtmp, x)
                 if shift_bc
                     @inbounds for g in shift_g, i in 1:3
                         xm[i * ndofs + g] = 0.0
@@ -939,13 +1058,15 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                         xm[4 * ndofs + g] = 0.0
                     end
                 end
-                y = _bulk_vjp!(Vector{Float64}(undef, n), U, xm, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _vjp_scratch)
-                Hsp === nothing || (y .+= transpose(Hsp) * xm)
-                Ssp === nothing || (y .+= transpose(Ssp) * x)
-                Lsp === nothing || (y .+= transpose(Lsp) * x)
+                _bulk_vjp!(y, U, xm, dof, mesh, tq, w, Ji, P; dg = dgc, scratch = _vjp_scratch)
+                Hsp === nothing || (mul!(bctmp, transpose(Hsp), xm); y .+= bctmp)
+                Ssp === nothing || (mul!(bctmp, transpose(Ssp), x); y .+= bctmp)
+                Lsp === nothing || (mul!(bctmp, transpose(Lsp), x); y .+= bctmp)
                 return y
             end
-            return (; U = U, fwd = fwd, adj = adj)
+            fwd = v -> fwd!(Vector{Float64}(undef, n), v)
+            adj = x -> adj!(Vector{Float64}(undef, n), x)
+            return (; U = U, fwd = fwd, adj = adj, fwd! = fwd!, adj! = adj!)
         end
     else
         jacobian = U -> assemble_coupled_jacobian_tangent(U, dof, mesh, tq, w, Ji, P)
@@ -973,6 +1094,7 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         throw(ArgumentError("globalization must be :linesearch or :dogleg, got :$globalization"))
     use_dogleg = globalization === :dogleg
 
+    verbose && (@info "solve_xcts: set up" n mem = _memgb(); flush(stderr))
     if Cmat === nothing
         ls, lop = linsolve, nothing
         if linear === :matrix_free
@@ -980,11 +1102,25 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
             _emb(x) = (xf = zeros(Float64, n); @inbounds for (i, g) in enumerate(freeidx); xf[g] = x[i]; end; xf)
             _Jf(KJ, x) = KJ.fwd(_emb(x))[freeidx]
             _Jtf(KJ, x) = KJ.adj(_emb(x))[freeidx]
+            # GMRES's apply, `_Jf` without its three temporaries a call: a solve's 400 applies
+            # would otherwise leave GBs of garbage each, for the GC to find late.
+            xfbuf = zeros(Float64, n); yfbuf = Vector{Float64}(undef, n)
+            _Jf!(y, KJ, x) = begin
+                fill!(xfbuf, 0.0)
+                @inbounds for (i, g) in enumerate(freeidx)
+                    xfbuf[g] = x[i]
+                end
+                KJ.fwd!(yfbuf, xfbuf)
+                @inbounds for (i, g) in enumerate(freeidx)
+                    y[i] = yfbuf[g]
+                end
+                y
+            end
             _mkprec(U) = build_loworder_preconditioner(U, dof, mesh, refel, freedata;
                              bc_modify = M -> _bc_modify(M, U), free = freeidx, τ = ilu_tau,
                              scale = ilu_scale, full = lor_full, verbose = verbose, amg_opts...)
             lag = _LaggedPrec()
-            _solvef(KJ, rhs) = _lagged_solve(lag, precond_every, _mkprec, KJ.U, (y, x) -> (y .= _Jf(KJ, x)),
+            _solvef(KJ, rhs) = _lagged_solve(lag, precond_every, _mkprec, KJ.U, (y, x) -> _Jf!(y, KJ, x),
                                              rhs, length(freeidx); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)
             ls = (KJ, b) -> _emb(_solvef(KJ, b[freeidx]))
             lop = u -> (KJ = jacobian(u); (; applyJ = x -> _Jf(KJ, x), applyJt = x -> _Jtf(KJ, x),
@@ -1068,11 +1204,34 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
                 fixed_lapse && (y .+= transpose(KJ.Lw) * xw)
                 y[free_w]
             end
+            # GMRES's apply, `_Jfw` in buffers (as `_Jf!`)
+            wbuf1 = zeros(Float64, nw); wbuf2 = zeros(Float64, nw); wbuf3 = Vector{Float64}(undef, nw)
+            fbuf1 = zeros(Float64, n); fbuf2 = Vector{Float64}(undef, n)
+            _Jfw!(y, KJ, x) = begin
+                xw = fill!(wbuf1, 0.0)
+                @inbounds for (i, g) in enumerate(free_w)
+                    xw[g] = x[i]
+                end
+                _lift_fields!(fbuf1, xw, Cmat, ndofs, nind)
+                KJ.fwd!(fbuf2, fbuf1)
+                yw = fill!(wbuf2, 0.0)
+                _project_fields!(yw, fbuf2, Ct, ndofs, nind)
+                if fixed_lapse
+                    @inbounds for k in lapse_kw
+                        yw[4 * nind + k] = 0.0
+                    end
+                    mul!(wbuf3, KJ.Lw, xw); yw .+= wbuf3
+                end
+                @inbounds for (i, g) in enumerate(free_w)
+                    y[i] = yw[g]
+                end
+                y
+            end
             _mkprecw(Uf) = build_loworder_preconditioner(Uf, dof, mesh, refel, freedata;
                                bc_modify = M -> _bc_modify(M, Uf), Ccpl = Ccpl, free = free_w, τ = ilu_tau,
                                scale = ilu_scale, full = lor_full, verbose = verbose, amg_opts...)
             lagw = _LaggedPrec()
-            _solvefw(KJ, rhs) = _lagged_solve(lagw, precond_every, _mkprecw, KJ.U, (y, x) -> (y .= _Jfw(KJ, x)),
+            _solvefw(KJ, rhs) = _lagged_solve(lagw, precond_every, _mkprecw, KJ.U, (y, x) -> _Jfw!(y, KJ, x),
                                               rhs, length(free_w); rtol = gmres_rtol, verbose = verbose, eta = gmres_eta)
             linsolve_w = (KJ, b) -> _embw(_solvefw(KJ, b[free_w]))
             linop_w = uw -> (KJ = jacobian_w(uw); (; applyJ = x -> _Jfw(KJ, x), applyJt = x -> _Jtfw(KJ, x),
@@ -1103,11 +1262,12 @@ function solve_xcts(m::SpacetimeMetrics.AbstractMetric, mesh::Mesh{3}, p::Intege
         end
     end
     U = res.u
-    relψ = sqrt(_mnorm2(U[1:ndofs] - exψ, Mmat) / _mnorm2(exψ, Mmat))
-    relQ = sqrt(_mnorm2(U[(4 * ndofs + 1):(5 * ndofs)] - exQ, Mmat) / _mnorm2(exQ, Mmat))
-    βnum = _mnorm2(U[(ndofs + 1):(2 * ndofs)] - exβ1, Mmat) + _mnorm2(U[(2 * ndofs + 1):(3 * ndofs)] - exβ2, Mmat) +
-           _mnorm2(U[(3 * ndofs + 1):(4 * ndofs)] - exβ3, Mmat)
-    βden = _mnorm2(exβ1, Mmat) + _mnorm2(exβ2, Mmat) + _mnorm2(exβ3, Mmat)
+    mn2(e) = _mnorm2(e, dof, mesh, tq, w)
+    relψ = sqrt(mn2(U[1:ndofs] - exψ) / mn2(exψ))
+    relQ = sqrt(mn2(U[(4 * ndofs + 1):(5 * ndofs)] - exQ) / mn2(exQ))
+    βnum = mn2(U[(ndofs + 1):(2 * ndofs)] - exβ1) + mn2(U[(2 * ndofs + 1):(3 * ndofs)] - exβ2) +
+           mn2(U[(3 * ndofs + 1):(4 * ndofs)] - exβ3)
+    βden = mn2(exβ1) + mn2(exβ2) + mn2(exβ3)
     relβ = sqrt(βnum / βden)
 
     return (; U, result = res, relψ, relβ, relQ, dof, tq)
