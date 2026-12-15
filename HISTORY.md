@@ -18,6 +18,7 @@ How the package got where it is. The current design is in [CODE.md](CODE.md).
 - [Memory of the matrix-free solve](#memory-of-the-matrix-free-solve)
 - [Resumable degree sequences](#resumable-degree-sequences)
 - [Solution files](#solution-files)
+- [Adaptive h-runaway](#adaptive-h-runaway)
 
 ## Origin
 
@@ -231,3 +232,19 @@ data stay a recipe with its parameters, since they are an analytic metric, and t
 points are what make that safe. `HDF5` became a dependency. `Serialization` stays for any
 other file name, so TreeGeneralizedHarmonic's loader (`bench/xcts_metric.jl`) and its scripts
 read what they read before.
+
+## Adaptive h-runaway
+
+The fix dates from 2026-07-02 and was ported to `main` on 2026-12-15, at Erik's request,
+after it turned up on a local branch that had never been merged (`claude/laughing-bouman-7020eb`).
+Until then `main`'s adaptive driver, and with it the binary run of `jobs/adaptive.toml`, gave
+a wrong answer. At `p = 2` the spectral-decay σ, fitted over three modes, called the smooth
+region about the holes rough, so every level doubled `M` and `M_f` (14k → 74k → 421k DOFs a
+field) while M_ADM, whose error came from the degree, stayed at 1.311; the 150k budget stopped
+the run, and the two-level QoI test across the last h-move nearly called it converged. The
+fix: σ is not trusted below `sigma_trust_p = 4`, an h-move that leaves the QoI unchanged forces
+a p-move, QoI agreement counts only across a p-move, and an h-move over the budget becomes a
+p-move ([CODE.md](CODE.md#mesh-adaptation)). With it the example's binary at its laptop caps
+goes `p = 2 → 3 → 4` (14k, 48k, 112k DOFs) and returns M_ADM = 1.1608, in line with the fixed-mesh
+`p = 4` continuation (1.16–1.21, [above](#continuation-after-the-centre-fix)). Tests that build
+the binary meshes but solve nothing check the rules.

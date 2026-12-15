@@ -19,7 +19,10 @@
 #   4. stop when the truncation proxy / QoI is below tolerance (or a budget cap is hit).
 #   5. (D) otherwise refine: aggregate the proxy per REGION (`element_region`), pick the worst
 #      region, and — using its smoothness σ — either raise the global degree `p` (smooth ⇒
-#      exponential gain) or bump that region's h-resolution knob (rough ⇒ split).
+#      exponential gain) or bump that region's h-resolution knob (rough ⇒ split). Guard rails
+#      (see `_plan_refinement`): σ is only trusted to pick h once p is large enough for the
+#      decay fit to mean anything; an h-move that failed to move the QoI forces a p-probe;
+#      an h-move whose mesh would blow the DOF budget degrades to the cheaper p-move.
 #
 # The per-level `history` (proxy, node-weighted residual, QoIs vs DOF count) IS a deliverable:
 # it is the automated version of "vary the mesh to confirm it is optimal", with a defensible
@@ -47,13 +50,23 @@ function _combined_indicator(md::ModalDecay, dof::DofHandler{3}, U::AbstractVect
     return (; proxy, sigma)
 end
 
-# The refinement move for the worst region, given its smoothness σ. Smooth & p-headroom ⇒ raise
-# the global degree; otherwise bump the region's resolution knob. Tangential moves (`:hole` /
-# `:fill` → M & M_f ×2) preserve the mortar nesting invariants (M_f even, M_f | M); radial moves
-# (`:outer` → M_i, `:shell` → M_s) are independent of nesting. Returns (knobs, p, description).
-function _refine_move(knobs, p, region::Symbol, σ::Float64; sigma_p_threshold::Float64, max_p::Int)
-    if σ > sigma_p_threshold && p < max_p
-        return (knobs, p + 1, "p $(p)→$(p + 1) (smooth: σ=$(round(σ; digits = 2)) in :$region)")
+# The refinement move for the worst region, given its smoothness σ. A p-move (global degree
+# raise) is taken whenever p has headroom and any of the following holds: the region is smooth
+# (σ > sigma_p_threshold ⇒ exponential gain); the smoothness estimate is untrustworthy
+# (p < sigma_trust_p: a decay fit over only p+1 modes cannot tell "rough" from "under-resolved
+# smooth" — at p=2 it misclassified the smooth binary hole region as rough and h-doubled M into
+# the DOF budget while the QoI error stayed p-dominated); or the caller forces it (force_p — the
+# previous h-move failed to move the QoI). Otherwise bump the region's resolution knob:
+# tangential moves (`:hole` / `:fill` → M & M_f ×2) preserve the mortar nesting invariants
+# (M_f even, M_f | M); radial moves (`:outer` → M_i, `:shell` → M_s) are independent of nesting.
+# Returns (knobs, p, description).
+function _refine_move(knobs, p, region::Symbol, σ::Float64; sigma_p_threshold::Float64,
+                      max_p::Int, sigma_trust_p::Int = 0, force_p::Bool = false)
+    if p < max_p && (force_p || σ > sigma_p_threshold || p < sigma_trust_p)
+        why = force_p ? "QoI stalled on h-refinement" :
+              σ > sigma_p_threshold ? "smooth: σ=$(round(σ; digits = 2))" :
+              "σ=$(round(σ; digits = 2)) untrusted at p=$p<$sigma_trust_p"
+        return (knobs, p + 1, "p $(p)→$(p + 1) ($why in :$region)")
     elseif region === :shell
         return ((; knobs..., M_s = knobs.M_s + 1), p, "M_s $(knobs.M_s)→$(knobs.M_s + 1) (:shell)")
     elseif region === :outer
@@ -62,6 +75,53 @@ function _refine_move(knobs, p, region::Symbol, σ::Float64; sigma_p_threshold::
         return ((; knobs..., M = 2knobs.M, M_f = 2knobs.M_f), p,
                 "M,M_f ×2 ($(knobs.M),$(knobs.M_f))→($(2knobs.M),$(2knobs.M_f)) (:$region)")
     end
+end
+
+# One refinement decision (step D): aggregate the per-element indicator per region, pick the
+# worst region, choose the move via `_refine_move`, and build the refined mesh/dof/refel. An
+# h-move whose mesh would exceed the `max_ndofs` budget is replaced by the (cheaper) global
+# p-move when p has headroom — doubling M into the budget cap buys nothing when the error is
+# p-dominated, and the p-move is what the budget can still afford. Returns `nothing` when no
+# within-budget move exists (the caller stops, keeping the current solved level), else
+# `(; knobs, p, mesh, dof, refel, action)`.
+function _plan_refinement(mesh, ind, knobs, p::Int, build_mesh; sigma_p_threshold::Float64,
+                          sigma_trust_p::Int, max_p::Int, max_ndofs::Int, force_p::Bool)
+    reg = element_region(mesh)
+    pr = regional_reduce(reg, ind.proxy; reduce = maximum)
+    sg = regional_reduce(reg, ind.sigma; reduce = minimum)
+    rstar = argmax(r -> get(pr, r, -Inf), collect(keys(pr)))
+    σstar = get(sg, rstar, 0.0)
+    knobs_new, p_new, action = _refine_move(knobs, p, rstar, σstar;
+                                            sigma_p_threshold, max_p, sigma_trust_p, force_p)
+    mesh_new = build_mesh(knobs_new)
+    dof_new = DofHandler(mesh_new, p_new)
+    if dof_new.ndofs > max_ndofs && p_new == p && p < max_p
+        rejected = "$(action) would need $(dof_new.ndofs) > $(max_ndofs) ndofs/field"
+        knobs_new, p_new = knobs, p + 1
+        action = "p $(p)→$(p + 1) (budget: $rejected)"
+        mesh_new = build_mesh(knobs_new)
+        dof_new = DofHandler(mesh_new, p_new)
+    end
+    dof_new.ndofs > max_ndofs && return nothing
+    return (; knobs = knobs_new, p = p_new, mesh = mesh_new, dof = dof_new,
+            refel = ReferenceElement(Float64, p_new), action)
+end
+
+# What the QoI change across the LAST refinement (of kind `last_move`, :p / :h / :none) says.
+# `converged` — the QoI agreed to qoi_tol across a move that could plausibly have shifted it:
+# a p-move, or any move once p == max_p (no better probe left; NB with p capped this degenerates
+# to the classic two-level agreement, so cap p generously). Agreement across an h-move with p
+# headroom is NOT convergence: in a p-error-dominated regime h-moves leave the QoI unchanged
+# arbitrarily far from the true value (the binary run nearly declared its p=2 answer converged
+# this way). `stalled` — the move failed to change the QoI by even stall_factor×qoi_tol, i.e.
+# its direction is QoI-irrelevant; an h-stall makes the driver force a p-probe next.
+function _qoi_verdict(qoival::Float64, prev_qoi::Float64, qoi_tol::Float64,
+                      stall_factor::Float64, last_move::Symbol, p::Int, max_p::Int)
+    (isfinite(qoival) && isfinite(prev_qoi)) || return (; converged = false, stalled = false)
+    relΔ = abs(qoival - prev_qoi) / max(abs(qoival), eps())
+    converged = relΔ ≤ qoi_tol && (last_move === :p || p ≥ max_p)
+    stalled = relΔ ≤ stall_factor * qoi_tol
+    return (; converged, stalled)
 end
 
 """
@@ -80,12 +140,23 @@ Keywords:
     `C`, `indep`, `u0`, `init` are managed by the loop.
   * `mortar::Bool = true` — build/pass mortar constraints each level.
   * `proxy_tol = 1e-3`, `sigma_p_threshold = 1.0`, `max_levels = 6`, `max_p = 8`.
-  * `max_ndofs = typemax(Int)` — per-field DOF budget: stop (keeping the last solved level)
-    rather than attempt a solve whose assembled coupled Jacobian would exceed memory. Set this
-    to a machine-safe value when running with tight tolerances / high `max_p`.
+  * `sigma_trust_p = 4` — minimum degree at which the smoothness σ is trusted to pick h- over
+    p-refinement: the decay fit has only p+1 modes, so at low p it cannot tell "rough" from
+    "under-resolved smooth" (at p=2 it misclassified the smooth binary hole region as rough and
+    h-doubled M into the budget while the QoI error stayed p-dominated). Below it the loop
+    prefers the p-move whenever p has headroom; set to 0 for pure σ control.
+  * `max_ndofs = typemax(Int)` — per-field DOF budget: a refinement whose mesh would exceed it
+    (its assembled coupled Jacobian would blow memory) is replaced by the cheaper global p-move
+    when p has headroom; if no within-budget move exists, stop keeping the last solved level.
+    The seed level is always solved. Set to a machine-safe value for high `max_p`.
   * `weighting = :node` — global constraint-norm weighting (`:node` / `:element` / `:volume`).
-  * `qoi = nothing` — optional `(U, mesh, dof, refel) -> Real` for the self-test; converges when
-    two consecutive levels agree to `qoi_tol` (relative).
+  * `qoi = nothing` — optional `(U, mesh, dof, refel) -> Real` for the self-test; declared
+    converged when two consecutive levels agree to `qoi_tol` (relative) across a refinement
+    that could plausibly have moved it (a p-move, or any move once `p == max_p`). Agreement
+    across an h-move with p headroom is treated as a stall — evidence the h-direction is
+    QoI-irrelevant — and forces a p-probe instead of stopping.
+  * `qoi_stall_factor = 10` — an h-move that changed the QoI by less than
+    `qoi_stall_factor * qoi_tol` (relative) counts as such a stall.
   * `min_scaled_jacobian = 0.2` — C1 guard threshold; `verbose`, `io`.
 
 Returns `(; U, mesh, dof, refel, p, knobs, history, converged)`, where `history` is a vector of
@@ -97,12 +168,14 @@ function solve_xcts_adaptive(m, build_mesh, knobs0, p0::Integer;
                              mortar::Bool = true,
                              proxy_tol::Real = 1.0e-3,
                              sigma_p_threshold::Real = 1.0,
+                             sigma_trust_p::Integer = 4,
                              max_levels::Integer = 6,
                              max_p::Integer = 8,
                              max_ndofs::Integer = typemax(Int),
                              weighting::Symbol = :node,
                              qoi = nothing,
                              qoi_tol::Real = 1.0e-3,
+                             qoi_stall_factor::Real = 10.0,
                              min_scaled_jacobian::Real = 0.2,
                              verbose::Bool = true,
                              io::IO = stdout)
@@ -116,24 +189,14 @@ function solve_xcts_adaptive(m, build_mesh, knobs0, p0::Integer;
     # … and the previous solved state, carried across iterations for the warm-start transfer.
     U = nothing
     mesh_prev = dof_prev = refel_prev = nothing
-    p_prev = p
-    knobs_prev = knobs
     prev_qoi = NaN
+    last_move = :none    # what refinement produced the current level (:p / :h / :none)
     converged = false
 
     verbose && println(io, "adaptive XCTS: seed knobs=", knobs, " p=", p, "  Ne=", mesh.Ne,
                        " ndofs/field=", dof.ndofs, " conforming=", is_conforming(mesh))
 
     for level in 0:Int(max_levels)
-        # DOF budget guard: never attempt a solve on a refined mesh that exceeds `max_ndofs`
-        # (the assembled coupled Jacobian would blow the memory budget). Stop with the last
-        # successfully solved level. The seed (level 0, U === nothing) is always solved.
-        if U !== nothing && dof.ndofs > Int(max_ndofs)
-            verbose && println(io, "stop: ndofs/field=", dof.ndofs, " exceeds budget ", max_ndofs,
-                               " — keeping level ", level - 1, " (p=", p_prev, ", knobs=", knobs_prev, ")")
-            return (; U, mesh = mesh_prev, dof = dof_prev, refel = refel_prev,
-                    p = p_prev, knobs = knobs_prev, history, converged)
-        end
         guard = mesh_quality_report(mesh; min_scaled_jacobian = min_scaled_jacobian,
                                     io = io, verbose = verbose)
         C, indep = mortar ? build_constraints(dof, mesh, refel) : (nothing, nothing)
@@ -168,14 +231,15 @@ function solve_xcts_adaptive(m, build_mesh, knobs0, p0::Integer;
                            "  minSJ=", _sig(guard.min_scaled_jacobian),
                            "  ‖R‖=", _sig(residual, 2), sol.result.converged ? " ✓" : " ✗")
 
-        # stopping criteria
-        qoi_conv = (qoi !== nothing) && isfinite(qoival) && isfinite(prev_qoi) &&
-                   abs(qoival - prev_qoi) ≤ qoi_tol * max(abs(qoival), eps())
+        # stopping criteria (the QoI verdict also feeds the refinement decision below)
+        v = qoi === nothing ? (; converged = false, stalled = false) :
+            _qoi_verdict(qoival, prev_qoi, Float64(qoi_tol), Float64(qoi_stall_factor),
+                         last_move, p, Int(max_p))
         if max_proxy < proxy_tol
             push!(history, (; rec..., action = "stop: proxy<tol"))
             converged = true
             break
-        elseif qoi_conv
+        elseif v.converged
             push!(history, (; rec..., action = "stop: qoi converged"))
             converged = true
             break
@@ -184,26 +248,28 @@ function solve_xcts_adaptive(m, build_mesh, knobs0, p0::Integer;
             break
         end
 
-        # (D) refinement decision: worst region by proxy, its smoothness decides p vs h
-        reg = element_region(mesh)
-        pr = regional_reduce(reg, ind.proxy; reduce = maximum)
-        sg = regional_reduce(reg, ind.sigma; reduce = minimum)
-        rstar = argmax(r -> get(pr, r, -Inf), collect(keys(pr)))
-        σstar = get(sg, rstar, 0.0)
-        knobs_new, p_new, action = _refine_move(knobs, p, rstar, σstar;
-                                                sigma_p_threshold = Float64(sigma_p_threshold),
-                                                max_p = Int(max_p))
-        push!(history, (; rec..., action))
-        verbose && println(io, "   → refine: ", action)
+        # (D) refinement decision — an h-stall (the previous h-move left the QoI unmoved)
+        # forces a p-probe instead of another h-doubling.
+        force_p = v.stalled && last_move === :h && p < Int(max_p)
+        plan = _plan_refinement(mesh, ind, knobs, p, build_mesh;
+                                sigma_p_threshold = Float64(sigma_p_threshold),
+                                sigma_trust_p = Int(sigma_trust_p),
+                                max_p = Int(max_p), max_ndofs = Int(max_ndofs), force_p)
+        if plan === nothing
+            push!(history, (; rec..., action = "stop: no within-budget refinement (max_ndofs=$(max_ndofs))"))
+            verbose && println(io, "stop: every refinement move exceeds max_ndofs=", max_ndofs,
+                               " — keeping level ", level, " (p=", p, ", knobs=", knobs, ")")
+            break
+        end
+        push!(history, (; rec..., action = plan.action))
+        verbose && println(io, "   → refine: ", plan.action)
 
         # carry the current level as "prev" for the next warm-start transfer, then refine
         mesh_prev, dof_prev, refel_prev = mesh, dof, refel
-        p_prev, knobs_prev = p, knobs
         prev_qoi = qoival
-        knobs, p = knobs_new, p_new
-        mesh = build_mesh(knobs)
-        refel = ReferenceElement(Float64, p)
-        dof = DofHandler(mesh, p)
+        last_move = plan.p > p ? :p : :h
+        knobs, p = plan.knobs, plan.p
+        mesh, dof, refel = plan.mesh, plan.dof, plan.refel
     end
 
     return (; U, mesh, dof, refel, p, knobs, history, converged)
