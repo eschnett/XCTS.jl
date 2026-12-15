@@ -54,6 +54,12 @@ or drops by the relative factor `rtol` (versus the initial residual). Each step
 backtracks (halving `α` down to `αmin`) to stay admissible (`posfloor`, if set) and
 to reduce the residual; if even the smallest step cannot reduce it the iterate is
 at the numerical floor and the loop stops (stagnation).
+
+`stall_steps > 0` stops the loop, with either globalization, once each of the last
+`stall_steps` accepted steps has reduced the residual by less than the factor
+`stall_factor` (`‖R‖ > stall_factor · ‖R‖_previous`): the residual floor, where an
+unreachable `tol` would otherwise spend every step up to `maxit` (24 steps, 7.4 h, of a
+`p = 8` pair solve). `converged` then says whether `tol` was reached, as at `maxit`.
 """
 function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobian,
                       u0::AbstractVector{T}; tol::Real, rtol::Real = 1.0e-10, maxit::Integer,
@@ -61,7 +67,8 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
                       rstag::Real = 0, linsolve = nothing, admissible = nothing,
                       dogleg::Bool = false, tr_radius0::Real = -1.0, tr_radiusmax::Real = 1.0e6,
                       tr_min::Real = 1.0e-12, tr_maxshrink::Integer = 60, tr_eta::Real = 1.0e-4,
-                      precond_solve = nothing, linop = nothing) where {T}
+                      precond_solve = nothing, linop = nothing,
+                      stall_steps::Integer = 0, stall_factor::Real = 0.9) where {T}
     isdir = falses(ndofs)
     for d in keys(dirichlet)
         isdir[d] = true
@@ -82,6 +89,10 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
     rnorm0 = rnorm
     history = T[rnorm]
     done(r) = r ≤ tol || r ≤ rtol * rnorm0
+    # The last `stall_steps` steps each reduced ‖R‖ by less than `stall_factor`.
+    stalled() = stall_steps > 0 && length(history) > stall_steps &&
+                all(history[i] > T(stall_factor) * history[i - 1]
+                    for i in (length(history) - stall_steps + 1):length(history))
     verbose && @info "newton: initial" rnorm
 
     # Trust-region Powell dogleg on the merit f(u)=½‖R(u)[free]‖². The reduced
@@ -163,6 +174,10 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
             push!(history, rnorm)
             verbose && @info "dogleg: step" k Δ rnorm
             verbose && flush(stderr)
+            if stalled()
+                verbose && @info "dogleg: stalled at the residual floor; stop" k rnorm stall_steps stall_factor
+                break
+            end
         end
         return NewtonResult{T}(u, done(rnorm), length(history) - 1, rnorm, history)
     end
@@ -201,6 +216,10 @@ function _newton_core(ndofs::Integer, dirichlet::Dict{Int, T}, residual, jacobia
         if floored
             verbose && @info "newton: numerical floor (relative stagnation)" k rnorm
             return NewtonResult{T}(u, true, length(history) - 1, rnorm, history)
+        end
+        if stalled()
+            verbose && @info "newton: stalled at the residual floor; stop" k rnorm stall_steps stall_factor
+            return NewtonResult{T}(u, done(rnorm), length(history) - 1, rnorm, history)
         end
     end
     return NewtonResult{T}(u, done(rnorm), maxit, rnorm, history)

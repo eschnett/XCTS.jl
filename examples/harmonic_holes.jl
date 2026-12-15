@@ -22,7 +22,11 @@
 #   operator's rather than the ILU's fill; ilu_tau and ilu_scale then do not apply)
 #   amg_theta=0 (its strength threshold) amg_cycles=3 (V-cycles per application)
 #   pseq= (e.g. 2,4,6: solve at each degree in turn, each from the last one's solution;
-#   the last is the run's p)  u0file= (start the sequence from a saved solution)
+#   the last is the run's p)  u0file= (start the sequence from a saved solution; the
+#   degrees of pseq up to the saved one's are skipped, see "Resuming" below)
+#   stall=4 (stop Newton once that many steps in a row each reduced ‖R‖ by less than 10 %:
+#   the residual floor, about 1.5e-8 for the fixed-lapse pair, which tol=1e-10 cannot reach;
+#   0: run to tol or maxit)
 #   v=0 (each hole's physical speed along the orbit: the hole at +x moves along +y, the one
 #   at −x along −y, so P_ADM ≈ 0 and J_ADM is along +z; one hole at the origin moves along
 #   +y) vr=0 (the pair only: each hole's speed toward the other, along ∓x)
@@ -31,6 +35,16 @@
 # the same as `SuperposedKerrSchild`'s `velocity`), so the free data carry P_A ≈ γ·mass·v_A.
 # The frame is inertial (β → 0 at i⁰): an orbit is carried by these velocities, and which
 # speed is quasi-circular (Newtonian: v = ½√(2·mass/d)) is the caller's choice.
+#
+# Resuming: with `save=<file>`, each degree of `pseq` but the last is saved as it finishes,
+# to `<file>.p<p>` (the same contents as `<file>`, written through `<file>.p<p>.tmp`, so a
+# job killed while writing leaves the previous file whole); the last degree is `<file>`.
+# A run killed inside a degree resumes from the last finished one, with the same arguments
+# and `u0file=<file>.p<p>`: the degrees up to `p` are skipped and the sequence goes on from
+# the next. With nothing left after the saved degree, the last one is solved again from it.
+#
+#     … pseq=2,4,6,8,10 save=out.jls                      # killed inside p = 10
+#     … pseq=2,4,6,8,10 save=out.jls u0file=out.jls.p8    # solves p = 10 only
 
 using XCTS, SpacetimeMetrics
 using HexMeshes: make_one_hole_ball_mortar_mesh, make_two_hole_ball_mortar_mesh
@@ -59,6 +73,7 @@ ilu_tau = parse(Float64, opt("ilu_tau", "0.01")); lor_full = opt("lor_full", "0"
 gmres_eta = parse(Float64, opt("gmres_eta", "0"))
 precond = Symbol(opt("precond", "ilu")); amg_theta = parse(Float64, opt("amg_theta", "0"))
 amg_cycles = parse(Int, opt("amg_cycles", "3"))
+stall = parse(Int, opt("stall", "4"))
 
 centers = d == 0 ? [SVector(0.0, 0, 0)] : [SVector(d / 2, 0, 0), SVector(-d / 2, 0, 0)]
 d == 0 && vr != 0 && error("vr: a radial velocity needs a pair (d > 0)")
@@ -97,8 +112,31 @@ if haskey(OPT, "u0file")
         error("u0file: the saved solution is on another mesh (Ne $(sv.mesh.Ne), R1 $(sv.R1), d $(sv.d)) " *
               "than this run's (Ne $(mesh.Ne), R1 $R1, d $d)")
     prev = (; U = sv.U, dof = sv.dof, p = sv.p)
-    @printf("starting from %s (p = %d)\n", OPT["u0file"], sv.p)
+    # Resuming: the degrees up to the saved one's are done. With none after it, the last
+    # degree is solved again from the saved solution (`pseq=6` from a `p = 6` file).
+    todo = filter(>(sv.p), pseq)
+    if isempty(todo)
+        last(pseq) == sv.p ||
+            error("u0file: the saved solution is at p = $(sv.p), past this run's last degree $(last(pseq))")
+        todo = [sv.p]
+    end
+    @printf("starting from %s (p = %d); solving p = %s\n", OPT["u0file"], sv.p, join(todo, ", "))
+    hasproperty(sv, :velocities) && sv.velocities != velocities &&
+        @printf("  (its velocities %s differ from this run's %s: a warm start)\n", sv.velocities, velocities)
     flush(stdout)
+    global pseq = todo
+end
+# The solution of one degree, as `save=` writes it, through a temporary file.
+function savesol(path, pk, s)
+    tmp = path * ".tmp"
+    t = @elapsed begin
+        serialize(tmp, (; m, mesh, p = pk, U = s.U, dof = s.dof, opts = copy(OPT),
+                        centers, velocities, Mass, R1, ell, d))
+        mv(tmp, path; force = true)
+    end
+    @printf("  saved %s (%.1f GB, %.0fs)\n", path, filesize(path) / 2^30, t)
+    flush(stdout)
+    return nothing
 end
 for pk in pseq
     u0 = prev === nothing ? nothing :
@@ -108,23 +146,19 @@ for pk in pseq
                                 init = :seed, u0, linear = :matrix_free, globalization = :dogleg,
                                 tol, maxit, gmres_rtol = grtol, verbose, lapse = lapsemode,
                                 ilu_scale, precond_every, ilu_tau, lor_full, gmres_eta,
-                                precond, amg_theta, amg_cycles)
+                                precond, amg_theta, amg_cycles, stall_steps = stall)
     h = s.result.history
     @printf("solve: p=%d converged=%s iters=%d ‖R‖ %.2e → %.2e (%s) ndofs/field=%d %.0fs maxrss=%.1fGB\n",
             pk, s.result.converged, s.result.iters, h[1], h[end], join((@sprintf("%.1e", x) for x in h), " "),
             s.dof.ndofs, t, Sys.maxrss() / 2^30)
     flush(stdout)
     global prev = (; U = s.U, dof = s.dof, p = pk)
+    (!isempty(save) && pk != last(pseq)) && savesol("$save.p$pk", pk, s)
 end
 @printf("  rel L² change from the free data: ψ %.3e  β %.3e  Q %.3e\n", s.relψ, s.relβ, s.relQ)
 flush(stdout)
 
-if !isempty(save)
-    t = @elapsed serialize(save, (; m, mesh, p, U = s.U, dof = s.dof, opts = copy(OPT),
-                                  centers, velocities, Mass, R1, ell, d))
-    @printf("  saved %s (%.1f GB, %.0fs)\n", save, filesize(save) / 2^30, t)
-    flush(stdout)
-end
+isempty(save) || savesol(save, p, s)
 
 # The constraints about the origin; for a pair the shells hold both holes' far fields.
 println("  constraints (L²; solved | free data on the same mesh):")
